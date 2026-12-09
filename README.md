@@ -10,6 +10,8 @@ app_port: 7860
 
 ReSQ-AI turns reports written in Egyptian Arabic into structured incidents, ranks their urgency, and proposes a response plan for a human supervisor. The Arabic operations dashboard connects intake, resource allocation, and field feedback in one place.
 
+![ReSQ-AI operations dashboard with the Cairo response map and prioritized demo incidents](docs/operations-dashboard.png)
+
 ## The problem
 
 When several emergencies arrive at once, dispatchers must interpret incomplete reports, identify the most urgent cases, and allocate a limited fleet. Callers often describe locations through local landmarks and describe casualties without giving an exact count. Dispatchers also need to know which units are already assigned, which hospitals have capacity, and whether crews on the ground need reinforcements.
@@ -89,7 +91,9 @@ The team represents the **Faculty of Computers and Information Technology at Inn
 | Ziad Bassem Gamil | Artificial Intelligence | Third year |
 | Abdullah Hossam Siam | Artificial Intelligence | Third year |
 
-**Academic supervisor** — Dr. Ahmed Sayed Salama, Department of Computer Science.
+### Dr. Ahmed Sayed Salama
+
+Academic Supervisor · Department of Computer Science
 
 ## Project resources
 
