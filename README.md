@@ -1,7 +1,7 @@
 ---
 title: ReSQ AI Jury
-sdk: docker
-app_port: 7860
+sdk: gradio
+app_file: jury_space.py
 ---
 
 # ResQ AI
