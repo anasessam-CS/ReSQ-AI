@@ -18,7 +18,14 @@ html,body,[class*="css"],button,input,textarea,select{font-family:Cairo,Segoe UI
 .stApp{background:var(--bg);color:var(--ink)}
 [data-testid="stHeader"]{background:rgba(243,246,250,.96)}
 section[data-testid="stSidebar"]{background:#10243a;border-right:1px solid #29435e}
-section[data-testid="stSidebar"] *{color:#f4f7fb!important}
+section[data-testid="stSidebar"] h1,section[data-testid="stSidebar"] h3,
+section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p,
+section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] a,
+section[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p{color:#f4f7fb!important}
+section[data-testid="stSidebar"] [data-testid="stCaptionContainer"] p{color:#c7d6e5!important}
+section[data-testid="stSidebar"] [data-testid="stButton"] button p{color:#10243a!important}
+section[data-testid="stSidebar"] [data-testid="stButton"] button[data-testid="stBaseButton-primary"] p{color:#fff!important}
+section[data-testid="stSidebar"] [data-testid="stTextInput"] button{color:#10243a!important}
 section[data-testid="stSidebar"] input{color:#172b40!important;-webkit-text-fill-color:#172b40!important;background:#fff!important}
 .stApp h1,.stApp h2,.stApp h3,.stApp h4{color:var(--navy)!important;font-weight:800!important}
 .stApp p,.stApp label,.stApp [data-testid="stMarkdownContainer"],.stApp [data-testid="stWidgetLabel"]{color:var(--ink)}
@@ -50,6 +57,8 @@ hr{border-color:#d5e0eb!important}
 .hero span{color:#dce9f6}
 .metric{text-align:right;direction:rtl}
 .stFormSubmitButton button[kind="primary"], .stFormSubmitButton button[data-testid="stBaseButton-primaryFormSubmit"]{background:#be2440;color:#fff;border-color:#be2440;font-weight:800}
+.stFormSubmitButton button[data-testid="stBaseButton-primaryFormSubmit"] p{color:#fff!important}
+[data-testid="stMain"] [data-testid="stText"]{text-align:right;direction:rtl;unicode-bidi:plaintext;white-space:pre-wrap;overflow-wrap:anywhere}
 [data-testid="stMetricValue"]{font-size:1.55rem}
 @media(max-width:700px){.hero{padding:1.2rem} [data-testid="stMainBlockContainer"]{padding-top:3.5rem} .metric strong{font-size:22px}}
 
@@ -66,7 +75,6 @@ if "incidents" not in st.session_state:
     st.session_state.decision = "بانتظار المشرف"
     st.session_state.logs = []
     st.session_state.api_key = os.getenv("GOOGLE_API_KEY", "")
-    st.session_state.last_error = ""
 
 def run_pipeline(use_api=True, cases=None):
     key = st.session_state.api_key.strip() if use_api else ""
@@ -77,7 +85,6 @@ def run_pipeline(use_api=True, cases=None):
     st.session_state.incidents = result["incidents"]
     st.session_state.decision = "بانتظار المشرف"
     st.session_state.logs.append({"time":datetime.now().strftime("%H:%M:%S"),"event":"تشغيل دورة الوكلاء الخمسة","mode":result["model_mode"]})
-    st.session_state.last_error = result.get("gemini_error") or ""
 
 def save_report(draft, location, kind, counts):
     location = location.strip() or "غير محدد — مطلوب تأكيد"
@@ -86,8 +93,10 @@ def save_report(draft, location, kind, counts):
         "location": location,
         "location_confirmed": bool(resolve_cairo_location(location)[0] is not None),
         **counts,
-        "extraction_method": draft["extraction_method"] + " · راجعه المشرف",
-        "uncertainties": [],
+        "deaths": counts["deaths"] if counts["deaths"] is not None else 0,
+        "deaths_unconfirmed": counts["deaths"] is None,
+        "extraction_method": draft["extraction_method"].removesuffix(" · راجعه المشرف") + " · راجعه المشرف",
+        "uncertainties": ["عدد الوفيات محتاج تأكيد."] if counts["deaths"] is None else [],
     }
     editing = draft.get("editing", False)
     incident = make_incident(draft["id"], draft["report"], location)
@@ -99,6 +108,17 @@ def save_report(draft, location, kind, counts):
     st.session_state.receipt = draft["id"]
     st.session_state.pop("draft", None)
     st.session_state.clear_report_inputs = True
+
+
+def analyze_draft(draft):
+    with st.spinner("بنستخرج تفاصيل البلاغ…"):
+        _, draft["gemini_error"] = extract_reports([draft], st.session_state.api_key.strip())
+        draft["score"], draft["priority"], draft["risk_reasons"] = risk_score(draft)
+    return draft
+
+
+def deaths_display(incident):
+    return "قيد التأكيد" if incident.get("deaths_unconfirmed") else str(incident.get("deaths", 0))
 
 
 def refresh_audit():
@@ -181,18 +201,17 @@ with tabs[0]:
                 st.error("اكتب تفاصيل البلاغ الأول.")
             else:
                 draft = make_incident(f"INC-{st.session_state.next_id:03d}", report.strip(), location.strip())
-                with st.spinner("بنستخرج تفاصيل البلاغ…"):
-                    extract_reports([draft], st.session_state.api_key.strip())
-                    draft["score"], draft["priority"], draft["risk_reasons"] = risk_score(draft)
                 st.session_state.pop("receipt", None)
-                st.session_state.draft = draft
+                st.session_state.draft = analyze_draft(draft)
                 st.session_state.draft_revision = st.session_state.get("draft_revision", 0) + 1
     with review:
         draft = st.session_state.get("draft")
         receipt = st.session_state.get("receipt")
         if draft:
             st.subheader("راجع البيانات قبل التسجيل")
-            st.caption(f"{draft['id']} · {draft['extraction_method']}")
+            st.caption(f"{draft['id']} · مصدر التحليل: {draft['extraction_method']}")
+            if draft.get("gemini_error"):
+                st.warning(f"{draft['gemini_error']} تم استخدام التحليل المحلي.")
             st.text(draft["report"])
             st.write(f"التقييم الأولي **{PRIORITY_AR[draft['priority']]} · {draft['score']}/100**")
             if draft["lat"] is None:
@@ -200,7 +219,8 @@ with tabs[0]:
             with st.expander("ملاحظات التحليل", expanded=bool(draft["uncertainties"])):
                 st.caption(draft["geo_note"])
                 for message in draft["uncertainties"]:
-                    st.text(message)
+                    if message != draft.get("gemini_error"):
+                        st.text(message)
                 for reason in draft["risk_reasons"]:
                     st.text(reason)
             with st.form(f"review_{st.session_state.draft_revision}"):
@@ -210,7 +230,11 @@ with tabs[0]:
                 verified_location = st.text_input("الموقع المستخرج أو المصحّح", value=detected, max_chars=120)
                 dimensions = st.columns(3)
                 counts = {
-                    key: column.number_input(label, min_value=0, max_value=50, value=draft[key])
+                    key: column.number_input(
+                        label, min_value=0, max_value=50, step=1,
+                        value=None if key == "deaths" and draft.get("deaths_unconfirmed") else draft[key],
+                        placeholder="قيد التأكيد",
+                    )
                     for column, (key, label) in zip(dimensions, COUNT_LABELS.items())
                 }
                 save = st.form_submit_button("سجّل البلاغ وحدّث الخطة", type="primary", use_container_width=True)
@@ -223,7 +247,7 @@ with tabs[0]:
             st.subheader(TYPE_AR[saved["type"]])
             st.text(saved["location"])
             st.write(f"الأولوية **{PRIORITY_AR[saved['priority']]} · {saved['score']}/100**")
-            st.caption(f"مصابون {saved['injured']} · محاصرون {saved['trapped']} · وفيات {saved['deaths']}")
+            st.caption(f"مصابون {saved['injured']} · محاصرون {saved['trapped']} · وفيات {deaths_display(saved)}")
             if saved["lat"] is None or saved["type"] == "Unclassified":
                 st.warning("البلاغ في انتظار استكمال الموقع أو النوع قبل تخصيص الموارد.")
         else:
@@ -236,9 +260,16 @@ with tabs[0]:
         with st.expander(f"{inc['id']} · {TYPE_AR[inc['type']]} · {PRIORITY_AR[inc['priority']]}"):
             st.text(inc["report"])
             st.text(f"{inc['location']} · {inc['geo_note']}")
-            st.write(f"مصابون {inc['injured']} · محاصرون {inc['trapped']} · وفيات {inc['deaths']}")
-            if st.button("مراجعة بيانات البلاغ", key=f"review_case_{inc['id']}"):
+            st.write(f"مصابون {inc['injured']} · محاصرون {inc['trapped']} · وفيات {deaths_display(inc)}")
+            edit, reanalyze = st.columns(2)
+            if edit.button("مراجعة بيانات البلاغ", key=f"review_case_{inc['id']}"):
                 st.session_state.draft = {**inc, "editing": True}
+                st.session_state.draft_revision = st.session_state.get("draft_revision", 0) + 1
+                st.rerun()
+            if reanalyze.button("إعادة تحليل نص البلاغ", key=f"reanalyze_case_{inc['id']}"):
+                location = inc["location"] if not inc["location"].startswith("غير محدد") else ""
+                draft = make_incident(inc["id"], inc["report"], location)
+                st.session_state.draft = {**analyze_draft(draft), "editing": True}
                 st.session_state.draft_revision = st.session_state.get("draft_revision", 0) + 1
                 st.rerun()
 
@@ -252,7 +283,7 @@ with tabs[1]:
             if inc["lat"] is None or inc["lon"] is None:
                 continue
             color={"Critical":"red","High":"orange","Medium":"blue","Low":"green"}.get(inc.get("priority"),"gray")
-            popup=f"<b>{inc['id']}</b><br>{TYPE_AR.get(inc.get('type'), 'بلاغ غير مصنف')}<br>{escape(inc['geo_note'])}<br>الخطورة: {inc.get('score',0)}/100<br>مصابون: {inc.get('injured',0)} · محاصرون: {inc.get('trapped',0)} · وفيات: {inc.get('deaths',0)}"
+            popup=f"<b>{inc['id']}</b><br>{TYPE_AR.get(inc.get('type'), 'بلاغ غير مصنف')}<br>{escape(inc['geo_note'])}<br>الخطورة: {inc.get('score',0)}/100<br>مصابون: {inc.get('injured',0)} · محاصرون: {inc.get('trapped',0)} · وفيات: {deaths_display(inc)}"
             folium.Marker([inc.get("lat",CAIRO_CENTER[0]),inc.get("lon",CAIRO_CENTER[1])],popup=folium.Popup(popup,max_width=300),tooltip=f"{inc['id']} · {PRIORITY_AR[inc['priority']]}",icon=folium.Icon(color=color,icon="fire" if inc.get("type")=="Fire" else "warning-sign",prefix="glyphicon")).add_to(fmap)
         assigned={a["unit_id"] for p in plans for a in p["assignments"]}
         for u in st.session_state.units:
@@ -267,7 +298,7 @@ with tabs[1]:
         st.subheader("ترتيب البلاغات حسب الخطورة")
         for inc in sorted(incidents,key=lambda x:(PRIORITY_ORDER[x["priority"]],-x["score"])):
             css={"Critical":"risk-critical","High":"risk-high","Medium":"risk-medium","Low":"risk-low"}[inc["priority"]]
-            st.markdown(f'''<div class="panel"><b>{inc['id']} · {TYPE_AR.get(inc.get('type'), 'بلاغ غير مصنف')}</b><br><span class="subtle">{escape(inc['location'])}</span><br><span class="{css}">{PRIORITY_AR[inc['priority']]} · {inc['score']}/100</span><br>مصابون: {inc['injured']} · محاصرون: {inc['trapped']} · وفيات: {inc['deaths']}</div>''',unsafe_allow_html=True)
+            st.markdown(f'''<div class="panel"><b>{inc['id']} · {TYPE_AR.get(inc.get('type'), 'بلاغ غير مصنف')}</b><br><span class="subtle">{escape(inc['location'])}</span><br><span class="{css}">{PRIORITY_AR[inc['priority']]} · {inc['score']}/100</span><br>مصابون: {inc['injured']} · محاصرون: {inc['trapped']} · وفيات: {deaths_display(inc)}</div>''',unsafe_allow_html=True)
         st.subheader("نقص الموارد")
         if audit["shortages"]:
             for shortage in audit["shortages"]: st.markdown(f'<div class="shortage"><b>{shortage["incident_id"]}</b><br>{shortage["message"]}</div>',unsafe_allow_html=True)
@@ -276,7 +307,7 @@ with tabs[1]:
 # -------------------------- Agents --------------------------
 with tabs[2]:
     st.subheader("تنفيذ الوكلاء — كل وكيل له مهمة ومخرج")
-    st.caption(f"وضع دورة التحليل الأخيرة: {result['model_mode']}")
+    st.caption("مصدر فهم كل بلاغ ظاهر في سجل وكيل الاستقبال.")
     agent_order=[("intake","1 · Intake Agent","يفهم العامية المصرية ويستخرج نوع الحادث والموقع والأشخاص."),("risk","2 · Risk Assessment Agent","يحسب درجة الخطورة ويرتب الأولويات مع الأسباب."),("resource","3 · Resource Agent","يفحص الوحدات المتاحة والمستشفيات والمسافات."),("planner","4 · Planning Agent","يبني خطة توزيع حسب الأولوية والمسافة والسعة والتخصص."),("supervisor","5 · Supervisor Agent","يكتشف الحجز المزدوج والتخصيص غير الصحيح ونقص الموارد." )]
     traces={x["id"]:x for x in result["traces"]}
     for aid,title,description in agent_order:
@@ -286,7 +317,8 @@ with tabs[2]:
             st.markdown(f"**المدخل:** {tr['input']}  \n**المخرج:** {tr['output']}  \n**الحالة:** {tr['summary']}")
             if aid=="intake":
                 for item in tr["details"]:
-                    st.markdown(f"**{item['id']}** · {TYPE_AR.get(item['type'],item['type'])} · {item['location']} · مصابون {item['injured']} · محاصرون {item['trapped']} · وفيات {item['deaths']}")
+                    st.text(f"{item['id']} · {TYPE_AR.get(item['type'], item['type'])} · {item['location']}")
+                    st.caption(f"{item['extraction_method']} · مصابون {item['injured']} · محاصرون {item['trapped']} · وفيات {deaths_display(item)}")
             elif aid=="risk":
                 for item in tr["details"]:
                     st.write(f"{item['id']}: {PRIORITY_AR[item['priority']]} ({item['score']}/100) — "+"؛ ".join(item["reasons"]))

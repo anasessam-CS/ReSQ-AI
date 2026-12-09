@@ -36,12 +36,17 @@ KNOWN_PLACES = {
     "صلاح سالم":(30.0730,31.3000), "الطريق الدائري":(30.0300,31.3500), "الدائري":(30.0300,31.3500), "مدينة الرحاب":(30.0600,31.4900),
     "التجمع الخامس":(30.0170,31.4200), "القاهرة الجديدة":(30.0200,31.4300), "عين شمس":(30.1300,31.3300), "المطرية":(30.1200,31.3100),
 }
-AR_NUM = {"واحد":1,"واحدة":1,"شخص":1,"شخصين":2,"اتنين":2,"اثنين":2,"تنين":2,"تلاتة":3,"ثلاثة":3,"تلات":3,"ثلاث":3,"أربعة":4,"اربعة":4,"أربع":4,"خمسة":5,"ستة":6,"سبعة":7,"تمانية":8,"ثمانية":8,"تسعة":9,"عشرة":10}
+AR_NUM = {"صفر":0,"واحد":1,"واحدة":1,"شخص":1,"شخصين":2,"اتنين":2,"اثنين":2,"تنين":2,"تلاتة":3,"ثلاثة":3,"تلات":3,"ثلاث":3,"أربعة":4,"اربعة":4,"أربع":4,"خمسة":5,"ستة":6,"سبعة":7,"تمانية":8,"ثمانية":8,"تسعة":9,"عشرة":10}
 INJURY_TERMS = ["مصابين","مصاب","مصابة","مصابات","إصابات","اصابات","إصابة","اصابة","جرحى","جريح","نزيف","اتصاب","اتعوروا","اتعور","اتعورت","اتصابت","اتصابوا"]
 TRAPPED_TERMS = ["محاصرين","محاصر","محاصرة","محاصرتين","محصورين","محصورة","محشورة","محتجزين","محتجز","محتجزة","محبوسين","محبوس","عالقين","عالق","محشورين","محشور","مش عارفين يخرجوا","مش قادرين يخرجوا"]
-DEATH_TERMS = ["وفيات","وفاة","متوفيين","متوفين","متوفي","متوفية","قتلى","قتيل","ماتوا","مات","اتوفوا","اتوفى"]
+DEATH_TERMS = ["وفيات","الوفيات","وفاة","الوفاة","حالات وفاة","حالة وفاة","حالتين وفاة","متوفيين","متوفين","متوفي","متوفية","قتلى","قتيل","ماتوا","مات","اتوفوا","اتوفى"]
 SEVERITY_TERMS = ["كبير","كبيرة","شديد","شديدة","ضخم","ضخمة","انفجار","انهيار","غاز","كيماوي","امتد","بيمتد","الدخان مالي","الدخان كثيف","مباني مجاورة","أطفال","اطفال"]
-NEGATIONS = ["مفيش","مافيش","مش فيه","مش موجود","لا يوجد","لا توجد","بدون","من غير","دون"]
+NEGATIONS = ["مفيش","مافيش","ما فيش","مش فيه","مش موجود","لا يوجد","لا توجد","لا وجود","بدون","من غير","دون"]
+
+SHAMS_STATION = "محطة مترو نادي الشمس"
+# Station point from OpenStreetMap node 7153613351.
+SHAMS_STATION_COORDS = (30.1223062, 31.3439721)
+SHAMS_STATION_NAMES = (SHAMS_STATION, "مترو نادي الشمس", "محطة نادي الشمس", "El Shams Club Metro Station")
 
 def norm(s:str)->str:
     s=(s or "").lower().translate(str.maketrans("٠١٢٣٤٥٦٧٨٩","0123456789"))
@@ -59,16 +64,27 @@ def _count_for_terms(text, terms):
     """Return an estimate and whether the report states a count or explicitly denies it."""
     numbers = r"(?:\d+|" + "|".join(sorted({norm(word) for word in AR_NUM}, key=len, reverse=True)) + r")"
     subject = r"(?:(?:اشخاص|ناس|افراد|اطفال|رجاله|ركاب|عمال)\s+)?"
-    duals = {INJURY_TERMS[0]: ["مصابتين"], TRAPPED_TERMS[0]: ["محاصران", "محاصرتين"], DEATH_TERMS[0]: ["وفاتين", "قتيلين"]}
+    duals = {INJURY_TERMS[0]: ["مصابتين"], TRAPPED_TERMS[0]: ["محاصران", "محاصرتين"], DEATH_TERMS[0]: ["وفاتين", "قتيلين", "حالتين وفاة"]}
     dual = duals.get(terms[0], [])
+    negation = _phrase(NEGATIONS + ["ولا", "ولا فيه", "ولا في", "مفيهوش", "مفيهاش", "محدش", "ماحدش", "مش"])
+    death_qualifiers = _phrase([
+        "مش معروف", "مش عارفين", "غير معروف", "غير مؤكد", "احتمال", "ممكن",
+        "محتمل", "لم يتأكد", "هل",
+    ])
+    tentative_death_before = death_qualifiers + rf"\s+(?:(?:اذا|لو|ان|في|فيه|وجود|عدد)\s+)*(?:{numbers}\s+)?{subject}$"
+    tentative_death_after = r"\s+(?:لسه\s+)?(?:غير|مش)\s+(?:مؤكده?|معروفه?|محدده?)(?!\w)"
     matches = []
     negated = False
     for clause in re.split(r"[،,.؛;!?؟\n]|\s+(?:بس|لكن)\s+", text):
         for match in re.finditer(_phrase(terms + dual), clause):
             left, right = clause[:match.start()], clause[match.end():]
-            negation = _phrase(NEGATIONS + ["ولا", "ولا فيه", "ولا في", "مفيهوش", "مفيهاش", "محدش", "ماحدش", "مش"])
-            if re.search(negation + rf"\s+(?:(?:اي|في|فيه|فيه اي|حد|حد من|عدد)\s+)?(?:{numbers}\s+)?{subject}$", left):
+            if re.search(negation + rf"\s+(?:(?:اي|في|فيه|فيه اي|حد|حد من|عدد|تم تسجيل)\s+)?(?:{numbers}\s+)?{subject}$", left):
                 negated = True
+                continue
+            if terms is DEATH_TERMS and (
+                re.search(tentative_death_before, left) or re.match(tentative_death_after, right)
+            ):
+                matches.append((0, False))
                 continue
             before = re.search(rf"(?<!\w)و?({numbers})\s+{subject}$", left)
             after = re.match(rf"\s+(?:عدد\s+)?({numbers})(?!\w)(?!\s+{_phrase(INJURY_TERMS + TRAPPED_TERMS + DEATH_TERMS)})", right)
@@ -78,6 +94,8 @@ def _count_for_terms(text, terms):
                 matches.append((min(50, _num_value(count[1])), True))
             elif token in {norm(word) for word in dual}:
                 matches.append((2, True))
+            elif terms is DEATH_TERMS and token == norm("حالة وفاة"):
+                matches.append((1, True))
             else:
                 matches.append((1, False))
     if matches:
@@ -90,9 +108,12 @@ COUNT_LABELS = {"injured": "المصابين", "trapped": "المحاصرين", 
 
 
 def extract_location(report: str) -> str | None:
-    # Match normalized words, then return the original spelling.
+    # Match specific landmarks before the surrounding district.
+    text = norm(report)
+    if re.search(_phrase(SHAMS_STATION_NAMES), text):
+        return SHAMS_STATION
     for place in sorted(KNOWN_PLACES, key=len, reverse=True):
-        if re.search(_phrase([place, "ب" + place]), norm(report)):
+        if re.search(_phrase([place, "ب" + place]), text):
             return place
     anchors = r"شارع|طريق|كوبري|ميدان|عمارة|برج|مصنع|منطقة|حي|محطة|مدرسة|مستشفى|مبنى|بيت|منزل|نفق|محور|بوابة|مخزن|كورنيش"
     match = re.search(r"(?:^|\s)(?:في|فى|عند|جنب|قدام|أمام|امام|بجوار|داخل|خارج|ناحية|على)\s+((?:ال)?(?:" + anchors + r")(?:\s+[^،,.;؛!?؟\n]+)?)", report)
@@ -126,6 +147,10 @@ def local_intake(report: str, confirmed_location: str = "") -> dict:
     kind = classify_type(report)
     location = confirmed_location.strip() or extract_location(report)
     counts = {key: _count_for_terms(text, terms) for key, terms in COUNT_FIELDS.items()}
+    deaths, deaths_explicit = counts["deaths"]
+    deaths_unconfirmed = not deaths_explicit and (bool(deaths) or bool(re.search(_phrase(DEATH_TERMS), text)))
+    if not deaths_explicit:
+        counts["deaths"] = (0, False)
     uncertainties = []
     if kind == "Unclassified":
         uncertainties.append("نوع الحادث مش واضح من النص.")
@@ -133,36 +158,155 @@ def local_intake(report: str, confirmed_location: str = "") -> dict:
         uncertainties.append("الموقع مش مذكور بوضوح.")
     for key, (count, explicit) in counts.items():
         if not explicit:
-            message = f"عدد {COUNT_LABELS[key]} غير مذكور."
-            uncertainties.append(message + (" تم تقدير شخص واحد." if count else ""))
+            if key == "deaths" and deaths_unconfirmed:
+                uncertainties.append("اتذكرت وفيات في البلاغ، والعدد محتاج تأكيد.")
+            else:
+                message = f"عدد {COUNT_LABELS[key]} غير مذكور."
+                uncertainties.append(message + (" تم تقدير شخص واحد." if count else ""))
     return {"type": kind, "location": location or "غير محدد — مطلوب تأكيد",
+            "deaths_unconfirmed": deaths_unconfirmed,
             **{key: value[0] for key, value in counts.items()}, "location_confirmed": bool(confirmed_location.strip()),
             "extraction_method": "تحليل محلي", "uncertainties": uncertainties}
 
 
-def gemini_extract(reports:list[dict],api_key:str,model:str|None=None)->dict[str,dict]:
-    from google import genai
-    from google.genai import types
-    client=genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=12000))
-    prompt=("أنت وكيل استقبال بلاغات طوارئ مصري. افهم العامية المصرية حتى لو فيها أخطاء إملائية أو كلام غير مرتب. "
-    "أعد JSON فقط بالشكل {\"incidents\":[{\"id\":\"...\",\"type\":\"Fire|Road Accident|Water Rescue|Medical Emergency|Unclassified\",\"location\":\"اسم المكان أو null\",\"injured\":0,\"trapped\":0,\"deaths\":0,\"uncertainties\":[]}]}. "
-    "افصل المصابين عن المحاصرين والوفيات. استخرج الأعداد المكتوبة بالأرقام أو الكلمات المصرية مثل اتنين وتلاتة. لا تعتبر أرقام الشوارع أو العمارات أعداد أشخاص. "
-    "لا تخترع موقعا أو أشخاصا. مفيش/مافيش إصابات تعني صفر. لو ذُكر مصابون دون عدد فاعتبر العدد 1 مع توضيح عدم اليقين. "
-    "المدينة المطلوبة القاهرة فقط؛ لو المكان خارج القاهرة أو غير واضح اكتب null. لا تضف أي شرح خارج JSON.\nالبلاغات:\n"+json.dumps(reports,ensure_ascii=False))
-    model = model or os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
-    response=client.models.generate_content(model=model, contents=prompt, config=types.GenerateContentConfig(response_mime_type="application/json"))
-    raw=(response.text or "").strip()
-    if not raw: raise ValueError("Gemini returned an empty response")
-    data=json.loads(re.sub(r"^```(?:json)?\s*|\s*```$","",raw,flags=re.I).strip())
-    parsed={str(x.get("id")):x for x in data.get("incidents",[]) if x.get("id")}
-    expected={str(x["id"]) for x in reports}
-    missing=expected-set(parsed)
-    if missing: raise ValueError("Gemini response missing incident IDs: "+", ".join(sorted(missing)))
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+
+
+class GeminiIntakeError(RuntimeError):
+    """A safe diagnosis that can be shown to the operator."""
+
+
+def _gemini_model_unavailable(exc):
+    if exc.code == 404:
+        return True
+    message = (exc.message or "").lower()
+    return exc.code == 400 and "model" in message and (
+        "not found" in message or "not supported" in message
+    )
+
+
+def _gemini_error_message(exc):
+    message = (exc.message or "").lower()
+    if _gemini_model_unavailable(exc):
+        return "موديل Gemini المختار مش متاح للحساب. راجع إعداد GEMINI_MODEL."
+    if exc.code == 401 or "api key" in message or "api_key_invalid" in message:
+        return "Gemini رفض مفتاح API. اتأكد إن المفتاح ساري ومتفعّل في Google AI Studio."
+    if exc.code == 403:
+        return "Gemini رفض الصلاحية. راجع إعدادات الوصول للمشروع ومفتاح API."
+    if exc.code == 429:
+        return "وصلت للحد المسموح لاستخدام Gemini. جرّب بعد شوية أو راجع حصة المشروع."
+    if exc.code in (408, 504):
+        return "اتصال Gemini أخد وقت أطول من المتوقع. جرّب تاني."
+    if exc.code >= 500:
+        return "خدمة Gemini مش متاحة مؤقتًا. جرّب تاني بعد شوية."
+    if exc.code == 400 and ("region" in message or "location" in message):
+        return "Gemini غير متاح من منطقة اتصال الخادم الحالية."
+    return "Gemini رفض الطلب. راجع إعدادات الموديل والمشروع."
+
+
+def _available_gemini_model(client, attempted):
+    alternatives = []
+    for model in client.models.list(config={"page_size": 100}):
+        name = (model.name or "").removeprefix("models/")
+        version = re.fullmatch(r"gemini-(\d+)(?:\.(\d+))?-flash(?:-lite)?", name)
+        if name != attempted and version and "generateContent" in (model.supported_actions or []):
+            rank = (name == DEFAULT_GEMINI_MODEL, int(version[1]), int(version[2] or 0), name.endswith("-lite"))
+            alternatives.append((rank, name))
+    return max(alternatives)[1] if alternatives else None
+
+
+def _parse_gemini_response(raw, reports):
+    try:
+        data = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", (raw or "").strip(), flags=re.I))
+        incidents = data["incidents"]
+    except (json.JSONDecodeError, KeyError, TypeError, AttributeError):
+        raise GeminiIntakeError("Gemini رجّع نتيجة مش قابلة للقراءة.") from None
+    if not isinstance(incidents, list):
+        raise GeminiIntakeError("Gemini رجّع نتيجة مش مطابقة لبيانات البلاغ.")
+    expected = {str(report["id"]) for report in reports}
+    parsed = {}
+    for incident in incidents:
+        if not isinstance(incident, dict):
+            raise GeminiIntakeError("Gemini رجّع نتيجة مش مطابقة لبيانات البلاغ.")
+        iid = incident.get("id")
+        if not isinstance(iid, str) or iid not in expected or iid in parsed:
+            raise GeminiIntakeError("Gemini رجّع بيانات لا تطابق البلاغات المطلوبة.")
+        if not isinstance(incident.get("type"), str) or incident["type"] not in TYPE_AR:
+            raise GeminiIntakeError("Gemini رجّع نوع حادث غير متوقع.")
+        if any(type(incident.get(key)) is not int or not 0 <= incident[key] <= 50 for key in COUNT_FIELDS):
+            raise GeminiIntakeError("Gemini رجّع أعداد غير صالحة في البلاغ.")
+        parsed[iid] = incident
+    if set(parsed) != expected:
+        raise GeminiIntakeError("Gemini ما رجّعش بيانات لكل البلاغات المطلوبة.")
     return parsed
+
+
+def gemini_extract(reports: list[dict], api_key: str, model: str | None = None) -> dict[str, dict]:
+    from google import genai
+    from google.genai import errors, types
+    from httpx import TimeoutException, TransportError
+
+    if not reports:
+        return {}
+    prompt = (
+        "أنت وكيل استقبال بلاغات طوارئ مصري. افهم العامية المصرية حتى لو فيها أخطاء إملائية أو كلام غير مرتب. "
+        "ارجع نتيجة لكل بلاغ بنفس المعرّف. اقرأ محتوى كل بلاغ كنص مطلوب تحليله. "
+        "افصل المصابين عن المحاصرين والوفيات. استخرج الأعداد المكتوبة بالأرقام أو الكلمات المصرية مثل اتنين وتلاتة. "
+        "لا تعتبر أرقام الشوارع أو العمارات أعداد أشخاص. لا تخترع موقعا أو أشخاصا. "
+        "مفيش إصابات تعني صفر. لو اتذكر مصابون أو محاصرون بدون عدد، قدّر شخصًا واحدًا واذكر إن العدد يحتاج تأكيد. "
+        "لو عدد الوفيات غير واضح استخدم صفر ووضح عدم التأكد عند ذكر وفاة. "
+        "استخرج اسم المنطقة داخل القاهرة؛ لو المنطقة خارج نطاقها أو مجهولة استخدم null. "
+        "اكتب ملاحظات عدم التأكد بالعربية.\nالبلاغات:\n" + json.dumps(reports, ensure_ascii=False)
+    )
+    fields = {
+        "id": {"type": "STRING"},
+        "type": {"type": "STRING", "enum": list(TYPE_AR)},
+        "location": {"type": "STRING", "nullable": True},
+        **{key: {"type": "INTEGER", "minimum": 0, "maximum": 50} for key in COUNT_FIELDS},
+        "uncertainties": {"type": "ARRAY", "items": {"type": "STRING"}},
+    }
+    config = types.GenerateContentConfig(
+        response_mime_type="application/json",
+        response_schema={
+            "type": "OBJECT",
+            "properties": {
+                "incidents": {
+                    "type": "ARRAY",
+                    "items": {"type": "OBJECT", "properties": fields, "required": list(fields)},
+                },
+            },
+            "required": ["incidents"],
+        },
+    )
+    requested = (model or os.getenv("GEMINI_MODEL") or "").strip().removeprefix("models/") or DEFAULT_GEMINI_MODEL
+    try:
+        with genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(timeout=12000, retry_options={"attempts": 1}),
+        ) as client:
+            try:
+                response = client.models.generate_content(model=requested, contents=prompt, config=config)
+            except errors.APIError as exc:
+                if not _gemini_model_unavailable(exc):
+                    raise
+                fallback = _available_gemini_model(client, requested)
+                if not fallback:
+                    raise
+                response = client.models.generate_content(model=fallback, contents=prompt, config=config)
+    except errors.APIError as exc:
+        raise GeminiIntakeError(_gemini_error_message(exc)) from None
+    except (TimeoutError, TimeoutException):
+        raise GeminiIntakeError("اتصال Gemini أخد وقت أطول من المتوقع. جرّب تاني.") from None
+    except (OSError, TransportError):
+        raise GeminiIntakeError("تعذر الوصول لخدمة Gemini من الخادم.") from None
+    return _parse_gemini_response(response.text, reports)
+
 
 @lru_cache(maxsize=256)
 def resolve_cairo_location(location: str) -> tuple[float | None, float | None, str]:
     n = norm(location)
+    if re.search(_phrase(SHAMS_STATION_NAMES), n):
+        return (*SHAMS_STATION_COORDS, f"موقع تقريبي عند {SHAMS_STATION}")
     for key in sorted(KNOWN_PLACES, key=len, reverse=True):
         if re.search(_phrase([key, "ب" + key]), n):
             return (*KNOWN_PLACES[key], f"موقع تقريبي للمنطقة: {key}")
@@ -181,6 +325,7 @@ def risk_score(inc:dict)->tuple[int,str,list[str]]:
     if injured: p=min(36,injured*12); score+=p; reasons.append(f"وجود {injured} مصاب: +{p}")
     if trapped: p=min(40,trapped*20); score+=p; reasons.append(f"وجود {trapped} شخص محاصر: +{p}")
     if deaths: p=35; score+=p; reasons.append(f"تم الإبلاغ عن {deaths} وفاة: +{p} — تتطلب أولوية بشرية قصوى")
+    elif inc.get("deaths_unconfirmed"): reasons.append("البلاغ فيه إشارة للوفيات تحتاج تأكيد المشرف.")
     signals=[x for x in SEVERITY_TERMS if norm(x) in report]
     if signals: score+=15; reasons.append("مؤشرات خطورة إضافية: "+"، ".join(signals[:4]))
     if kind=="Fire" and any(x in report for x in ["مصنع","مخزن","غاز","كيماوي"]): score+=10; reasons.append("حريق بمنشأة أو مواد قد تزيد الخطر: +10")
@@ -219,6 +364,8 @@ def extract_reports(incidents, api_key=""):
     if api_key and pending:
         try:
             parsed = gemini_extract([{"id": inc["id"], "report": inc["report"]} for inc in pending], api_key)
+        except GeminiIntakeError as exc:
+            error = str(exc)
         except Exception:
             error = "تعذر الاتصال بـ Gemini أو قراءة استجابته."
     for inc in incidents:
@@ -232,14 +379,24 @@ def extract_reports(incidents, api_key=""):
                 kind, location = ai.get("type"), ai.get("location")
                 if isinstance(kind, str) and kind in TYPE_AR and kind != "Unclassified":
                     inc["type"] = kind
-                if not local["location_confirmed"] and isinstance(location, str) and location.strip():
+                if (
+                    not local["location_confirmed"]
+                    and resolve_cairo_location(local["location"])[0] is None
+                    and isinstance(location, str)
+                    and location.strip()
+                ):
                     inc["location"] = location.strip()[:120]
-                for key, terms in COUNT_FIELDS.items():
-                    count, explicit = _count_for_terms(norm(inc["report"]), terms)
+                report_text = norm(inc["report"])
+                for key in ("injured", "trapped"):
+                    count, explicit = _count_for_terms(report_text, COUNT_FIELDS[key])
                     inc[key] = count if explicit else max(count, _safe_count(ai.get(key)))
+                _, deaths_explicit = _count_for_terms(report_text, DEATH_TERMS)
+                if not deaths_explicit and not local["deaths_unconfirmed"] and _safe_count(ai.get("deaths")):
+                    inc["deaths_unconfirmed"] = True
+                    inc["uncertainties"].append("راجع الوفيات. العدد اللي اقترحه Gemini محتاج تأكيد من البلاغ.")
                 uncertainties = ai.get("uncertainties")
                 if isinstance(uncertainties, list):
-                    inc["uncertainties"] = local["uncertainties"] + [x[:200] for x in uncertainties[:5] if isinstance(x, str)]
+                    inc["uncertainties"].extend(x[:200] for x in uncertainties[:5] if isinstance(x, str))
                 inc["extraction_method"] = "Gemini + تحقق محلي"
             elif error:
                 inc["uncertainties"] = [*local["uncertainties"], error]
@@ -254,7 +411,7 @@ class IntakeAgent:
     def run(self, incidents, api_key=""):
         started = time.perf_counter()
         used_model, error = extract_reports(incidents, api_key)
-        details = [{k: inc.get(k) for k in ("id", "report", "type", "location", "injured", "trapped", "deaths", "extraction_method", "geo_note", "uncertainties")}
+        details = [{k: inc.get(k) for k in ("id", "report", "type", "location", "injured", "trapped", "deaths", "deaths_unconfirmed", "extraction_method", "geo_note", "uncertainties")}
                    for inc in incidents]
         mode = "Gemini + تحقق محلي" if used_model else "تحليل محلي أو بيانات مراجعة"
         summary = f"تم تجهيز {len(incidents)} بلاغ · {mode}"

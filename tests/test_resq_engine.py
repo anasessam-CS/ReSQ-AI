@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 from resq_engine import *
 
 class ResQTests(unittest.TestCase):
@@ -39,6 +40,48 @@ class ResQTests(unittest.TestCase):
         self.assertEqual(result["incidents"][0]["injured"], 3)
         self.assertEqual(result["incidents"][0]["location"], "شبرا")
         self.assertEqual(result["hospitals"], [])
+
+    def test_shams_station_is_located_and_planned(self):
+        location = "محطة مترو نادى الشمس عند القيصر"
+        report = "في حريقة عند مترو نادي الشمس في عين شمس وفيه اتنين مصابين"
+        self.assertEqual(local_intake(report)["location"], SHAMS_STATION)
+        case = make_incident("X", report, location)
+        result = ResQOrchestrator().run([case], INITIAL_UNITS)
+        incident = result["incidents"][0]
+        self.assertEqual(incident["location"], location)
+        self.assertEqual((incident["lat"], incident["lon"]), SHAMS_STATION_COORDS)
+        self.assertTrue(result["plan"][0]["assignments"])
+        self.assertIsNone(resolve_cairo_location("نادي الشمس")[0])
+
+    def test_unknown_deaths_do_not_add_a_fatality_or_critical_score(self):
+        for ending in (
+            "فيه وفيات",
+            "مش معروف لو فيه ٢ وفيات",
+            "فيه ٢ وفيات غير مؤكدة",
+        ):
+            with self.subTest(ending=ending):
+                report = f"في حريقة في محطة مترو نادي الشمس وفيه ٢ مصابين، {ending}"
+                incident = {"report": report, **local_intake(report)}
+                self.assertEqual(incident["injured"], 2)
+                self.assertEqual(incident["deaths"], 0)
+                self.assertTrue(incident["deaths_unconfirmed"])
+                self.assertEqual(risk_score(incident)[:2], (59, "High"))
+
+    def test_explicit_negation_and_singular_fatality(self):
+        for ending, expected in (("ما فيش أي حالات وفاة", 0), ("فيه حالة وفاة", 1)):
+            with self.subTest(ending=ending):
+                incident = local_intake(f"في حريق في المعادي، {ending}")
+                self.assertEqual(incident["deaths"], expected)
+                self.assertFalse(incident["deaths_unconfirmed"])
+
+    def test_gemini_fatality_suggestion_needs_text_evidence(self):
+        case = make_incident("X", "حريق في المعادي")
+        with patch("resq_engine.gemini_extract", return_value={"X": {"deaths": 1}}):
+            used_model, error = extract_reports([case], "mock-key")
+        self.assertTrue(used_model)
+        self.assertIsNone(error)
+        self.assertEqual(case["deaths"], 0)
+        self.assertTrue(case["deaths_unconfirmed"])
 
     def test_deaths_critical(self):
         x=local_intake('حريق في مخزن بمدينة نصر وفيه 2 وفيات و3 مصابين')
