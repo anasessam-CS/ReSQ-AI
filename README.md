@@ -64,7 +64,7 @@ python -m pip install -r requirements.txt
 python -m uvicorn web_api:app --host 127.0.0.1 --port 8501
 ```
 
-Open [http://127.0.0.1:8501](http://127.0.0.1:8501). To try the intake flow, paste this report, place a pin in Nasr City, analyze the report, and review the draft before saving it.
+Open [http://127.0.0.1:8501](http://127.0.0.1:8501). To try the intake flow, describe the scenario below in Egyptian Arabic, place a pin in Nasr City, analyze the report, and review the draft before saving it.
 
 > There's a fire in a warehouse in Nasr City. Three people are trapped and two are injured.
 
