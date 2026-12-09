@@ -1,0 +1,6 @@
+streamlit>=1.40
+folium>=0.16
+streamlit-folium>=0.24
+python-dotenv>=1.0
+google-genai>=1.0
+langgraph>=0.2

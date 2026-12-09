@@ -1,0 +1,384 @@
+import copy, json, os
+from datetime import datetime
+import streamlit as st
+from html import escape
+import folium
+from streamlit_folium import st_folium
+from dotenv import load_dotenv
+from resq_engine import *
+
+load_dotenv()
+st.set_page_config(page_title="ResQ AI | غرفة عمليات القاهرة", page_icon="🚨", layout="wide", initial_sidebar_state="collapsed")
+
+st.markdown(r"""
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&display=swap');
+:root{--navy:#10243a;--navy2:#183651;--ink:#172b40;--muted:#53677c;--line:#d5e0eb;--bg:#f3f6fa;--white:#ffffff;--red:#c8324b;--amber:#a96508;--green:#147a55}
+html,body,[class*="css"],button,input,textarea,select{font-family:Cairo,Segoe UI,Tahoma,sans-serif!important}
+.stApp{background:var(--bg);color:var(--ink)}
+[data-testid="stHeader"]{background:rgba(243,246,250,.96)}
+section[data-testid="stSidebar"]{background:#10243a;border-right:1px solid #29435e}
+section[data-testid="stSidebar"] *{color:#f4f7fb!important}
+section[data-testid="stSidebar"] input{color:#172b40!important;-webkit-text-fill-color:#172b40!important;background:#fff!important}
+.stApp h1,.stApp h2,.stApp h3,.stApp h4{color:var(--navy)!important;font-weight:800!important}
+.stApp p,.stApp label,.stApp [data-testid="stMarkdownContainer"],.stApp [data-testid="stWidgetLabel"]{color:var(--ink)}
+.stApp [data-testid="stCaptionContainer"] p{color:var(--muted)!important}
+.stTextArea textarea,.stTextInput input,[data-baseweb="input"] input,[data-baseweb="select"]>div{background:#fff!important;color:#172b40!important;-webkit-text-fill-color:#172b40!important;border:1px solid #aebfd0!important;border-radius:9px!important}
+.stTextArea textarea::placeholder,.stTextInput input::placeholder{color:#718399!important;-webkit-text-fill-color:#718399!important;opacity:1!important}
+.stButton>button,.stDownloadButton>button{background:#e8eef5;color:#10243a;border:1px solid #b7c7d7;border-radius:10px;min-height:42px;font-weight:700}
+.stButton>button[kind="primary"]{background:#c8324b;color:#fff;border-color:#c8324b}
+.stButton>button:hover{border-color:#315879;color:#10243a}
+[data-testid="stExpander"]{background:#fff;border:1px solid #d5e0eb;border-radius:12px}
+[data-testid="stAlert"]{background:#eaf1f8!important;border:1px solid #c7d6e5!important;border-radius:11px!important}
+[data-testid="stAlert"] *{color:#172b40!important;-webkit-text-fill-color:#172b40!important}
+.metric{background:#fff;border:1px solid #d5e0eb;border-radius:14px;padding:14px 16px;box-shadow:0 2px 8px rgba(16,36,58,.04)}
+.metric small{color:#53677c;font-weight:700}.metric strong{display:block;font-size:30px;color:#10243a;line-height:1.5}
+.panel{background:#fff;border:1px solid #d5e0eb;border-radius:13px;padding:15px 17px;margin:8px 0;color:#172b40}
+.panel *{color:inherit}.subtle{color:#53677c!important}.risk-critical{color:#b4233c!important;font-weight:800}.risk-high{color:#a45b00!important;font-weight:800}.risk-medium{color:#225f9b!important;font-weight:800}.risk-low{color:#147a55!important;font-weight:800}
+.pill{display:inline-block;padding:3px 10px;border-radius:20px;background:#edf2f7;color:#183651;font-size:12px;font-weight:800}
+.shortage{background:#fff5df;border:1px solid #e6bd69;border-right:5px solid #d28a17;border-radius:10px;padding:12px;margin:7px 0;color:#563500}
+.agent{background:#fff;border:1px solid #d5e0eb;border-radius:12px;padding:13px;margin:7px 0}
+hr{border-color:#d5e0eb!important}
+[data-testid="stMainBlockContainer"]{padding-top:4rem;max-width:1440px}
+[data-testid="stMain"] [data-testid="stMarkdownContainer"], textarea, .stTextInput input{text-align:right;direction:rtl}
+[data-testid="stTabs"] [role="tablist"]{direction:rtl;overflow-x:auto}
+[data-testid="stTabs"] [role="tab"]{font-weight:800;white-space:nowrap}
+[data-testid="stForm"]{background:white;border:1px solid #d5e0eb;border-radius:18px;padding:1.15rem}
+.hero{background:#10243a;color:#f8fafc;padding:1.8rem 2rem;border-radius:20px;direction:rtl;text-align:right}
+.hero strong{display:block;font-size:clamp(1.55rem,4vw,2.6rem);line-height:1.25;margin:.45rem 0}
+.hero small{color:#c0d6ec;font-size:.9rem}
+.hero span{color:#dce9f6}
+.metric{text-align:right;direction:rtl}
+.stFormSubmitButton button[kind="primary"], .stFormSubmitButton button[data-testid="stBaseButton-primaryFormSubmit"]{background:#be2440;color:#fff;border-color:#be2440;font-weight:800}
+[data-testid="stMetricValue"]{font-size:1.55rem}
+@media(max-width:700px){.hero{padding:1.2rem} [data-testid="stMainBlockContainer"]{padding-top:3.5rem} .metric strong{font-size:22px}}
+
+</style>
+""", unsafe_allow_html=True)
+
+# -------------------------- State --------------------------
+if "incidents" not in st.session_state:
+    st.session_state.incidents = demo_incidents()
+    st.session_state.units = copy.deepcopy(INITIAL_UNITS)
+    st.session_state.hospitals = copy.deepcopy(INITIAL_HOSPITALS)
+    st.session_state.result = None
+    st.session_state.next_id = 4
+    st.session_state.decision = "بانتظار المشرف"
+    st.session_state.logs = []
+    st.session_state.api_key = os.getenv("GOOGLE_API_KEY", "")
+    st.session_state.last_error = ""
+
+def run_pipeline(use_api=True, cases=None):
+    key = st.session_state.api_key.strip() if use_api else ""
+    with st.spinner("الوكلاء بيحللوا البلاغات وبيبنوا خطة الاستجابة..."):
+        result = ResQOrchestrator().run(st.session_state.incidents if cases is None else cases, st.session_state.units, st.session_state.hospitals, key)
+    st.session_state.plan_revision = st.session_state.get("plan_revision", 0) + 1
+    st.session_state.result = result
+    st.session_state.incidents = result["incidents"]
+    st.session_state.decision = "بانتظار المشرف"
+    st.session_state.logs.append({"time":datetime.now().strftime("%H:%M:%S"),"event":"تشغيل دورة الوكلاء الخمسة","mode":result["model_mode"]})
+    st.session_state.last_error = result.get("gemini_error") or ""
+
+def save_report(draft, location, kind, counts):
+    location = location.strip() or "غير محدد — مطلوب تأكيد"
+    reviewed = {
+        "type": kind,
+        "location": location,
+        "location_confirmed": bool(resolve_cairo_location(location)[0] is not None),
+        **counts,
+        "extraction_method": draft["extraction_method"] + " · راجعه المشرف",
+        "uncertainties": [],
+    }
+    editing = draft.get("editing", False)
+    incident = make_incident(draft["id"], draft["report"], location)
+    incident["reviewed_intake"] = reviewed
+    cases = [case for case in st.session_state.incidents if case["id"] != draft["id"]]
+    run_pipeline(use_api=False, cases=[*cases, incident])
+    if not editing:
+        st.session_state.next_id += 1
+    st.session_state.receipt = draft["id"]
+    st.session_state.pop("draft", None)
+    st.session_state.clear_report_inputs = True
+
+
+def refresh_audit():
+    result=st.session_state.result
+    trace, audit = SupervisorAgent().run(result["plan"], result["incidents"], result["units"], result["hospitals"])
+    result["audit"] = audit
+    result["traces"][-1] = trace.dict()
+
+# -------------------------- Sidebar --------------------------
+with st.sidebar:
+    st.markdown("# 🚨 ResQ AI")
+    st.caption("غرفة دعم قرار الطوارئ · القاهرة · محاكاة")
+    st.markdown("### مفتاح Gemini API")
+    st.text_input("Google AI Studio API Key", type="password", key="api_key", placeholder="الصق المفتاح هنا")
+    st.caption("اختياري. عند تفعيله يُرسل نص البلاغ إلى Gemini لاستخراج التفاصيل.")
+    st.markdown("[إدارة مفتاح Gemini](https://aistudio.google.com/app/apikey)")
+    if st.button("تشغيل الوكلاء على كل البلاغات", type="primary", use_container_width=True):
+        run_pipeline(use_api=True); st.rerun()
+    if st.button("إعادة سيناريو العرض من البداية", use_container_width=True):
+        st.session_state.incidents=demo_incidents(); st.session_state.units=copy.deepcopy(INITIAL_UNITS)
+        st.session_state.hospitals=copy.deepcopy(INITIAL_HOSPITALS); st.session_state.next_id=4
+        for key in ("draft", "receipt", "report_text", "report_location"):
+            st.session_state.pop(key, None)
+        st.session_state.logs=[]; st.session_state.decision="بانتظار المشرف"
+        run_pipeline(use_api=True); st.rerun()
+    st.divider()
+    st.markdown("### أنواع الموارد")
+    st.caption("إسعاف · مطافئ · إنقاذ · مرور · مستشفيات")
+    st.divider()
+    st.caption("كل المركبات والسعات المعروضة افتراضية للمحاكاة. لا يوجد إرسال فعلي أو اتصال بجهات الطوارئ.")
+
+if st.session_state.result is None:
+    run_pipeline(use_api=False)
+result=st.session_state.result
+incidents=result["incidents"]
+# Defensive schema repair: a partially populated/new incident must never crash the dashboard.
+for inc in incidents:
+    inc.setdefault("type", classify_type(inc.get("report", "")))
+    inc.setdefault("location", inc.get("confirmed_location") or "غير محدد — مطلوب تأكيد")
+    inc.setdefault("injured", 0); inc.setdefault("trapped", 0); inc.setdefault("deaths", 0)
+    inc.setdefault("score", 0); inc.setdefault("priority", "Medium")
+    inc.setdefault("lat", CAIRO_CENTER[0]); inc.setdefault("lon", CAIRO_CENTER[1])
+    inc.setdefault("risk_reasons", []); inc.setdefault("uncertainties", [])
+    inc.setdefault("extraction_method", "لم يتم تحديد طريقة الفهم")
+    inc.setdefault("geo_note", "الموقع يحتاج تأكيد المشرف")
+st.session_state.incidents = incidents
+plans=result["plan"]; audit=result["audit"]
+
+# -------------------------- Header and KPIs --------------------------
+st.markdown(
+    '<div class="hero"><small>ResQ AI · القاهرة · محاكاة</small><strong>غرفة عمليات الطوارئ</strong>'
+    '<span>استقبال البلاغات ومراجعة خطط الاستجابة</span></div>',
+    unsafe_allow_html=True,
+)
+cols=st.columns(5)
+metrics=[("البلاغات النشطة",len(incidents)),("حالات حرجة",sum(i.get("priority")=="Critical" for i in incidents)),("وحدات متاحة",sum(u["status"]=="Available" for u in st.session_state.units)),("مستشفيات المحاكاة",len(st.session_state.hospitals)),("وحدات مقترح تخصيصها",sum(len(p["assignments"]) for p in plans))]
+for col,(label,value) in zip(cols,metrics): col.markdown(f'<div class="metric"><small>{label}</small><strong>{value}</strong></div>',unsafe_allow_html=True)
+
+tabs = st.tabs(["بلاغ جديد", "الخريطة والأولويات", "الوكلاء الخمسة", "خطة الموارد والاعتماد", "سجل التشغيل"])
+
+# -------------------------- New report --------------------------
+if st.session_state.pop("clear_report_inputs", False):
+    st.session_state.pop("report_text", None)
+    st.session_state.pop("report_location", None)
+
+with tabs[0]:
+    entry, review = st.columns([1, 1], gap="large")
+    with entry:
+        st.subheader("استقبال بلاغ")
+        with st.form("report_form"):
+            report = st.text_area(
+                "احكي إيه اللي حصل", key="report_text", height=160, max_chars=2000,
+                placeholder="الحقونا، في حريقة في مخزن بمدينة نصر وفيه تلاتة محاصرين واتنين اتعوروا.",
+            )
+            location = st.text_input("الموقع، لو تعرفه", key="report_location", max_chars=120,
+                                     placeholder="المنطقة أو أقرب علامة مميزة")
+            submit = st.form_submit_button("حلّل البلاغ", type="primary", use_container_width=True)
+        if submit:
+            if not report.strip():
+                st.error("اكتب تفاصيل البلاغ الأول.")
+            else:
+                draft = make_incident(f"INC-{st.session_state.next_id:03d}", report.strip(), location.strip())
+                with st.spinner("بنستخرج تفاصيل البلاغ…"):
+                    extract_reports([draft], st.session_state.api_key.strip())
+                    draft["score"], draft["priority"], draft["risk_reasons"] = risk_score(draft)
+                st.session_state.pop("receipt", None)
+                st.session_state.draft = draft
+                st.session_state.draft_revision = st.session_state.get("draft_revision", 0) + 1
+    with review:
+        draft = st.session_state.get("draft")
+        receipt = st.session_state.get("receipt")
+        if draft:
+            st.subheader("راجع البيانات قبل التسجيل")
+            st.caption(f"{draft['id']} · {draft['extraction_method']}")
+            st.text(draft["report"])
+            st.write(f"التقييم الأولي **{PRIORITY_AR[draft['priority']]} · {draft['score']}/100**")
+            if draft["lat"] is None:
+                st.warning("تقدر تسجّل البلاغ، وهيستنى تحديد منطقة معروفة قبل اقتراح موارد.")
+            with st.expander("ملاحظات التحليل", expanded=bool(draft["uncertainties"])):
+                st.caption(draft["geo_note"])
+                for message in draft["uncertainties"]:
+                    st.text(message)
+                for reason in draft["risk_reasons"]:
+                    st.text(reason)
+            with st.form(f"review_{st.session_state.draft_revision}"):
+                kinds = list(TYPE_AR)
+                kind = st.selectbox("نوع الحادث", kinds, index=kinds.index(draft["type"]), format_func=TYPE_AR.get)
+                detected = "" if draft["location"].startswith("غير محدد") else draft["location"]
+                verified_location = st.text_input("الموقع المستخرج أو المصحّح", value=detected, max_chars=120)
+                dimensions = st.columns(3)
+                counts = {
+                    key: column.number_input(label, min_value=0, max_value=50, value=draft[key])
+                    for column, (key, label) in zip(dimensions, COUNT_LABELS.items())
+                }
+                save = st.form_submit_button("سجّل البلاغ وحدّث الخطة", type="primary", use_container_width=True)
+            if save:
+                save_report(draft, verified_location, kind, counts)
+                st.rerun()
+        elif receipt:
+            saved = next(case for case in incidents if case["id"] == receipt)
+            st.success(f"تم تسجيل {receipt} وتحديث خطة المحاكاة.")
+            st.subheader(TYPE_AR[saved["type"]])
+            st.text(saved["location"])
+            st.write(f"الأولوية **{PRIORITY_AR[saved['priority']]} · {saved['score']}/100**")
+            st.caption(f"مصابون {saved['injured']} · محاصرون {saved['trapped']} · وفيات {saved['deaths']}")
+            if saved["lat"] is None or saved["type"] == "Unclassified":
+                st.warning("البلاغ في انتظار استكمال الموقع أو النوع قبل تخصيص الموارد.")
+        else:
+            st.subheader("مراجعة البلاغ")
+            st.caption("بعد التحليل هتظهر هنا تفاصيل الحادث والموقع والأعداد، وتقدر تصححها قبل التسجيل.")
+
+    st.divider()
+    st.subheader("البلاغات المسجلة")
+    for inc in reversed(incidents):
+        with st.expander(f"{inc['id']} · {TYPE_AR[inc['type']]} · {PRIORITY_AR[inc['priority']]}"):
+            st.text(inc["report"])
+            st.text(f"{inc['location']} · {inc['geo_note']}")
+            st.write(f"مصابون {inc['injured']} · محاصرون {inc['trapped']} · وفيات {inc['deaths']}")
+            if st.button("مراجعة بيانات البلاغ", key=f"review_case_{inc['id']}"):
+                st.session_state.draft = {**inc, "editing": True}
+                st.session_state.draft_revision = st.session_state.get("draft_revision", 0) + 1
+                st.rerun()
+
+# -------------------------- Map and priorities --------------------------
+with tabs[1]:
+    left,right=st.columns([1.55,1],gap="large")
+    with left:
+        st.subheader("خريطة الحوادث والوحدات — القاهرة")
+        fmap=folium.Map(location=CAIRO_CENTER,zoom_start=11,tiles="OpenStreetMap",control_scale=True)
+        for inc in incidents:
+            if inc["lat"] is None or inc["lon"] is None:
+                continue
+            color={"Critical":"red","High":"orange","Medium":"blue","Low":"green"}.get(inc.get("priority"),"gray")
+            popup=f"<b>{inc['id']}</b><br>{TYPE_AR.get(inc.get('type'), 'بلاغ غير مصنف')}<br>{escape(inc['geo_note'])}<br>الخطورة: {inc.get('score',0)}/100<br>مصابون: {inc.get('injured',0)} · محاصرون: {inc.get('trapped',0)} · وفيات: {inc.get('deaths',0)}"
+            folium.Marker([inc.get("lat",CAIRO_CENTER[0]),inc.get("lon",CAIRO_CENTER[1])],popup=folium.Popup(popup,max_width=300),tooltip=f"{inc['id']} · {PRIORITY_AR[inc['priority']]}",icon=folium.Icon(color=color,icon="fire" if inc.get("type")=="Fire" else "warning-sign",prefix="glyphicon")).add_to(fmap)
+        assigned={a["unit_id"] for p in plans for a in p["assignments"]}
+        for u in st.session_state.units:
+            col="#15966a" if u["id"] not in assigned else "#8b9bad"
+            folium.CircleMarker([u["lat"],u["lon"]],radius=7,color=col,fill=True,fill_color=col,fill_opacity=.9,tooltip=f"{u['id']} · {UNIT_AR[u['kind']]} · {'متاحة' if u['id'] not in assigned else 'ضمن الخطة المقترحة'}").add_to(fmap)
+        for h in st.session_state.hospitals:
+            folium.Marker([h["lat"],h["lon"]],tooltip=f"{h['name']} · سعة افتراضية {h['beds_available']} سرير",icon=folium.Icon(color="cadetblue",icon="plus-sign",prefix="glyphicon")).add_to(fmap)
+        fmap.fit_bounds([[29.70,31.00],[30.30,31.60]])
+        st_folium(fmap,use_container_width=True,height=520,returned_objects=[])
+        st.caption("البلاغات ذات المواقع المعروفة بتظهر على الخريطة. مواقع الوحدات والمستشفيات وسعاتها بيانات محاكاة.")
+    with right:
+        st.subheader("ترتيب البلاغات حسب الخطورة")
+        for inc in sorted(incidents,key=lambda x:(PRIORITY_ORDER[x["priority"]],-x["score"])):
+            css={"Critical":"risk-critical","High":"risk-high","Medium":"risk-medium","Low":"risk-low"}[inc["priority"]]
+            st.markdown(f'''<div class="panel"><b>{inc['id']} · {TYPE_AR.get(inc.get('type'), 'بلاغ غير مصنف')}</b><br><span class="subtle">{escape(inc['location'])}</span><br><span class="{css}">{PRIORITY_AR[inc['priority']]} · {inc['score']}/100</span><br>مصابون: {inc['injured']} · محاصرون: {inc['trapped']} · وفيات: {inc['deaths']}</div>''',unsafe_allow_html=True)
+        st.subheader("نقص الموارد")
+        if audit["shortages"]:
+            for shortage in audit["shortages"]: st.markdown(f'<div class="shortage"><b>{shortage["incident_id"]}</b><br>{shortage["message"]}</div>',unsafe_allow_html=True)
+        else: st.success("الخطة المقترحة تغطي الاحتياجات المسجلة بالموارد المتاحة.")
+
+# -------------------------- Agents --------------------------
+with tabs[2]:
+    st.subheader("تنفيذ الوكلاء — كل وكيل له مهمة ومخرج")
+    st.caption(f"وضع دورة التحليل الأخيرة: {result['model_mode']}")
+    agent_order=[("intake","1 · Intake Agent","يفهم العامية المصرية ويستخرج نوع الحادث والموقع والأشخاص."),("risk","2 · Risk Assessment Agent","يحسب درجة الخطورة ويرتب الأولويات مع الأسباب."),("resource","3 · Resource Agent","يفحص الوحدات المتاحة والمستشفيات والمسافات."),("planner","4 · Planning Agent","يبني خطة توزيع حسب الأولوية والمسافة والسعة والتخصص."),("supervisor","5 · Supervisor Agent","يكتشف الحجز المزدوج والتخصيص غير الصحيح ونقص الموارد." )]
+    traces={x["id"]:x for x in result["traces"]}
+    for aid,title,description in agent_order:
+        tr=traces[aid]
+        with st.expander(f"✅ {title} — {tr['duration_ms']} ms",expanded=True):
+            st.write(description)
+            st.markdown(f"**المدخل:** {tr['input']}  \n**المخرج:** {tr['output']}  \n**الحالة:** {tr['summary']}")
+            if aid=="intake":
+                for item in tr["details"]:
+                    st.markdown(f"**{item['id']}** · {TYPE_AR.get(item['type'],item['type'])} · {item['location']} · مصابون {item['injured']} · محاصرون {item['trapped']} · وفيات {item['deaths']}")
+            elif aid=="risk":
+                for item in tr["details"]:
+                    st.write(f"{item['id']}: {PRIORITY_AR[item['priority']]} ({item['score']}/100) — "+"؛ ".join(item["reasons"]))
+            elif aid=="resource":
+                inv=tr["details"][0]
+                for kind,items in inv.items():
+                    label=UNIT_AR.get(kind,"مستشفيات")
+                    st.write(f"**{label}:** {len(items)}")
+            elif aid=="planner":
+                for plan in tr["details"][0]:
+                    st.write(f"**{plan['incident_id']}**: "+("، ".join(x['unit_id'] for x in plan['assignments']) or "لا يوجد تخصيص")+ (" · عجز: "+"، ".join(UNIT_AR.get(x,x) for x in plan['missing']) if plan['missing'] else ""))
+            elif aid=="supervisor": st.write(tr["details"][0]["summary"])
+    st.markdown("#### تسليم المهام بين الوكلاء")
+    for msg in result["messages"]:
+        st.markdown(f'<div class="panel"><b>{msg["from"]} → {msg["to"]}</b><br>{msg["message"]}</div>',unsafe_allow_html=True)
+    if result.get("gemini_error"):
+        st.error("فشل استدعاء Gemini في آخر محاولة؛ النظام استخدم التحليل المحلي الاحتياطي. تفاصيل الخطأ: "+result["gemini_error"])
+    st.caption("شفافية: Gemini يُستخدم لوكيل فهم البلاغ. الوكلاء الأربعة الآخرون ينفذون قواعد وخوارزميات متخصصة قابلة للمراجعة، وليسوا استدعاءات شكلية للنموذج.")
+
+# -------------------------- Plan and human approval --------------------------
+with tabs[3]:
+    st.subheader("خطة الاستجابة المقترحة")
+    st.info("الخطة توصية داخل محاكاة فقط. لا يتم إرسال أي مركبة أو إخطار أي جهة طوارئ.")
+    for plan in plans:
+        inc=next(x for x in incidents if x["id"]==plan["incident_id"])
+        with st.expander(f"{plan['incident_id']} · {PRIORITY_AR[plan['priority']]} · {plan['score']}/100",expanded=True):
+            st.write(f"**نوع البلاغ:** {TYPE_AR.get(inc.get('type'), 'بلاغ غير مصنف')}  |  **الموقع:** {inc['location']}")
+            if plan["assignments"]:
+                for a in plan["assignments"]:
+                    st.write(f"• {UNIT_AR[a['kind']]} **{a['unit_id']}** — {a['distance_km']} كم — زمن وصول تقديري {a['eta_minutes_estimate']} دقيقة. {a['reason']}.")
+            elif plan["status"] == "Needs review": st.warning("مطلوب استكمال النوع والموقع قبل تخصيص الموارد.")
+            else: st.write("لم يتم تخصيص وحدات.")
+            if plan.get("hospital"):
+                h=plan["hospital"]; st.write(f"🏥 إحالة مقترحة: **{h['name']}** — حجز سعة محاكاة {h['beds_reserved']} سرير — {h['distance_km']} كم.")
+            if plan["missing"]: st.warning("احتياجات غير مغطاة: "+"، ".join(UNIT_AR.get(x,x) for x in plan["missing"]))
+    st.divider(); st.subheader("تعديل التخصيص قبل الاعتماد")
+    st.caption("تقدر تغيّر الوحدة المقترحة من نفس النوع. بعد التعديل المشرف الآلي يعيد فحص التعارضات.")
+    units=st.session_state.units
+    edits=[]
+    for plan in plans:
+        for idx,assignment in enumerate(plan["assignments"]):
+            options=[u["id"] for u in units if u["kind"]==assignment["kind"]]
+            if options:
+                current=assignment["unit_id"]
+                default_idx=options.index(current) if current in options else 0
+                selected=st.selectbox(f"{plan['incident_id']} · {UNIT_AR[assignment['kind']]}",options,index=default_idx,key=f"edit_{st.session_state.plan_revision}_{plan['incident_id']}_{idx}")
+                edits.append((plan,idx,selected))
+    if st.button("تطبيق التعديلات وإعادة تدقيق الخطة",use_container_width=True):
+        units_by_id = {unit["id"]: unit for unit in units}
+        incidents_by_id = {incident["id"]: incident for incident in incidents}
+        for plan, idx, selected in edits:
+            assignment = plan["assignments"][idx]
+            if assignment["unit_id"] != selected:
+                distance = round(haversine_km(incidents_by_id[plan["incident_id"]], units_by_id[selected]), 1)
+                assignment.update(unit_id=selected, distance_km=distance,
+                                  eta_minutes_estimate=max(3, round(distance * 3)),
+                                  reason="اختيار المشرف")
+        refresh_audit(); st.session_state.decision="تم تعديل الخطة — بانتظار اعتماد المشرف"
+        st.session_state.logs.append({"time":datetime.now().strftime("%H:%M:%S"),"event":"تعديل تخصيصات الموارد وإعادة التدقيق","mode":"Human edit"})
+        st.rerun()
+    audit=result["audit"]
+    st.subheader("نتيجة مراجعة Supervisor Agent")
+    if audit["passed"] and not audit["shortages"]: st.success(audit["summary"])
+    elif audit["passed"]: st.warning(audit["summary"])
+    else: st.error(audit["summary"])
+    if audit["conflicts"]:
+        for c in audit["conflicts"]: st.error(f"تعارض: الوحدة {c['unit']} مخصصة لـ {c['first']} و{c['second']}.")
+    if audit["shortages"]:
+        for s in audit["shortages"]: st.warning(f"{s['incident_id']}: {s['message']}")
+    note=st.text_area("ملاحظات المشرف وسبب القرار",key="approval_note")
+    a,b=st.columns(2)
+    if a.button("اعتماد الخطة داخل المحاكاة",type="primary",use_container_width=True):
+        if audit["passed"] and all(plan["status"] != "Needs review" for plan in plans):
+            st.session_state.decision="معتمدة داخل المحاكاة"
+            st.session_state.logs.append({"time":datetime.now().strftime("%H:%M:%S"),"event":"اعتماد الخطة: "+(note or "بدون ملاحظات"),"mode":"Human approval"})
+            st.success("تم تسجيل اعتماد المشرف.")
+        else: st.error("راجع التعارضات والبلاغات اللي لسه محتاجة تحديد النوع أو الموقع قبل الاعتماد.")
+    if b.button("رفض الخطة وطلب إعادة التخطيط",use_container_width=True):
+        st.session_state.decision="مرفوضة — مطلوب إعادة التخطيط"
+        st.session_state.logs.append({"time":datetime.now().strftime("%H:%M:%S"),"event":"رفض الخطة: "+(note or "لم يذكر سبب"),"mode":"Human rejection"})
+        st.warning("تم تسجيل الرفض. اضغط إعادة تشغيل الوكلاء بعد تعديل الموارد أو البلاغات.")
+    st.markdown(f"**حالة قرار المشرف:** {st.session_state.decision}")
+    if st.button("إعادة التخطيط",use_container_width=True): run_pipeline(use_api=True); st.rerun()
+
+# -------------------------- Audit / export --------------------------
+with tabs[4]:
+    st.subheader("سجل التشغيل والتدقيق")
+    st.write(f"**حالة التحليل:** {result['model_mode']}  |  **تدفق الوكلاء:** {result.get('workflow_mode','')}  |  **زمن الدورة:** {result['duration_ms']} ms")
+    for msg in result["messages"]: st.write(f"• **{msg['from']} → {msg['to']}**: {msg['message']}")
+    for entry in reversed(st.session_state.logs): st.markdown(f"- `{entry['time']}` — **{entry['event']}** ({entry['mode']})")
+    payload={"simulation_only":True,"city":"Cairo","created_at":datetime.now().isoformat(),"incidents":incidents,"units":units,"hospitals":st.session_state.hospitals,"plan":plans,"audit":audit,"traces":result["traces"],"messages":result["messages"],"human_decision":st.session_state.decision,"logs":st.session_state.logs}
+    st.download_button("تنزيل تقرير المحاكاة JSON",json.dumps(payload,ensure_ascii=False,indent=2),file_name="resq_ai_cairo_report.json",mime="application/json")
+
+st.divider()
+st.caption("ResQ AI · AOU AI Hackathon 2026 · محاكاة القاهرة فقط · بيانات الموارد افتراضية · الاعتماد النهائي للمشرف البشري · لا يوجد dispatch فعلي.")
