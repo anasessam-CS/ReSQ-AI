@@ -4,65 +4,82 @@ sdk: docker
 app_port: 7860
 ---
 
-# ResQ AI
+# ReSQ-AI
 
-محاكاة لغرفة عمليات طوارئ في القاهرة. اكتب البلاغ بالمصري، راجع البيانات اللي فهمها النظام، وسجّله عشان تتحدّث الأولويات وخطة الموارد. المشرف يقدر يرجع لأي بلاغ ويصحّحه قبل الاعتماد.
+**An emergency dispatch simulation for Greater Cairo, built by Team Dispatchers for the AOU AI Hackathon 2026.**
 
-## التشغيل
+ReSQ-AI turns reports written in Egyptian Arabic into structured incidents, ranks their urgency, and proposes a response plan for a human supervisor. The Arabic operations dashboard connects intake, resource allocation, and field feedback in one place.
 
-المشروع متحقق منه على Python 3.12. شغّل الأوامر داخل مجلد المشروع.
+## The problem
+
+When several emergencies arrive at once, dispatchers must interpret incomplete reports, identify the most urgent cases, and allocate a limited fleet. Callers often describe locations through local landmarks and describe casualties without giving an exact count. Dispatchers also need to know which units are already assigned, which hospitals have capacity, and whether crews on the ground need reinforcements.
+
+## How ReSQ-AI helps
+
+1. **Report an incident.** Enter a description in Egyptian Arabic and drop a pin on the map. The intake system extracts the incident type, location, and casualty details. An operator can correct the draft and confirm uncertain counts before saving.
+2. **Rank incidents and propose a response.** The system explains each priority and considers unit availability, distance, incident needs, and hospital capacity. Reports with an unresolved type or location wait for review before allocation.
+3. **Review the plan.** The supervisor can review the proposed assignments, swap units, and approve or reject the plan within the simulation. The system audits the plan for duplicate assignments and unmet resource needs.
+4. **Follow the response.** Fire, ambulance, rescue, and traffic units have individual pages with incident details and directions. Hospital pages show referrals. Crews can log field updates and request reinforcements. The supervisor can review those requests and send a decision back to the crew.
+
+The simulation uses a synthetic fleet, hospital capacities, and estimated travel times. It is designed for demonstrations and decision-support exercises. All dispatch decisions are simulated.
+
+## The five agents
+
+| Agent | Responsibility |
+| --- | --- |
+| Intake Agent | Structures Egyptian Arabic reports and preserves operator-reviewed fields during replanning. |
+| Risk Assessment Agent | Scores and ranks incidents and records the reasons for each priority. |
+| Resource Agent | Checks availability, distance, and capacity for response units and hospitals. |
+| Planning Agent | Prioritizes incidents and proposes compatible units and hospital referrals within available capacity. |
+| Supervisor Agent | Audits assignments for duplicates, compatibility, availability, and unmet needs before human review. |
+
+LangGraph runs the five stages over shared workflow state. The dashboard shows each stage’s role, inputs, and latest output. Gemini is optional for intake. Local rules support offline text analysis and verify explicit counts and negations when Gemini is enabled.
+
+## Technology
+
+| Layer | Tools |
+| --- | --- |
+| Web interface | HTML, CSS, and vanilla JavaScript with a right-to-left Arabic layout |
+| API | Python, FastAPI, Pydantic, and Uvicorn |
+| Agent workflow | LangGraph, Egyptian Arabic parsing rules, and optional Google Gemini |
+| Maps | Leaflet and OpenStreetMap for in-app pin selection. Google Maps links provide directions. |
+| Storage | SQLite with revision checks for concurrent updates and idempotent report submission |
+| Legacy prototype | Streamlit, sharing the simulation engine with the FastAPI app |
+
+## Evaluation
+
+- **Egyptian Arabic intake.** On 32 synthetic reports, exact priority matched the reference in 23 cases with local rules and 27 with Gemini plus local validation. Critical-case detection improved from 11/19 to 15/19. These results describe a small simulation benchmark.
+- **Concurrent submissions.** One Uvicorn server with SQLite accepted 20 simultaneous saves and created 20 unique incidents. Retrying the same submissions returned the original IDs. The tested plan had zero duplicate unit allocations and zero resource shortages.
+
+[Benchmark methodology and results](evaluation/README_AR.md)
+
+## Run locally
+
+Use Python 3.12 from the repository directory. On Windows, run `run_resq.bat` from VS Code or File Explorer. On macOS or Linux, run:
 
 ```bash
-python -m venv .venv
+python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
 python -m uvicorn web_api:app --host 127.0.0.1 --port 8501
 ```
 
-على Windows استخدم `.venv\Scripts\Activate.ps1` لتفعيل البيئة، أو شغّل `run_resq.bat` بعد تثبيت المكتبات.
-
-افتح **http://127.0.0.1:8501**. الواجهة الجديدة مكتوبة بـ HTML وCSS وJavaScript، وفيها شاشة بلاغ للموبايل ولوحة مشرف وتبويب **الوكلاء الخمسة** لعرض وظائفهم ومدخلات ومخرجات آخر تشغيل، واتجاهات Google Maps وسجل تشغيل. تشترك مع نسخة Streamlit في سجل SQLite الحالي.
-
-واجهة المشرف متاحة لأي شخص يقدر يوصل للخادم، فشغّل النسخة دي على جهازك أو خلف معاينة خاصة بتسجيل دخول. نسخة Streamlit الأصلية تشتغل باستخدام `python -m streamlit run app.py --server.address 127.0.0.1`.
-
-## تجربة جاهزة
+Open [http://127.0.0.1:8501](http://127.0.0.1:8501). To try the intake flow, paste this report, place a pin in Nasr City, analyze the report, and review the draft before saving it.
 
 > الحقونا، في حريقة في مخزن بمدينة نصر وفيه تلاتة محاصرين واتنين اتعوروا.
 
-1. افتح **بلاغ جديد**. قرّب الخريطة واضغط على مكان الحادث عشان تحط دبوس. اضغط **حلّل البلاغ**.
-2. راجع التصنيف والموقع والأعداد، وعدّل أي قيمة محتاجة تصحيح.
-3. اضغط **سجّل البلاغ وحدّث الخطة**، وبعدها افتح **خطة الموارد والاعتماد**.
+Local text analysis works without an API key. To enable Gemini, set `GOOGLE_API_KEY` in the server environment or in a local `.env` based on [`.env.example`](.env.example). With Gemini enabled, the report text is sent to Google for analysis. Map tiles and directions require internet access.
 
-البلاغات اللي موقعها أو نوعها لسه غير معروف بتظهر في قائمة البلاغات وتنتظر المراجعة قبل اقتراح وحدات لها. عشان تحدد موقع في المحاكاة، استخدم اسم منطقة معروفة زي مدينة نصر أو المعادي أو شبرا أو صلاح سالم. إحداثيات المناطق تقريبية. محطة مترو نادي الشمس مدعومة كنقطة معروفة على الخريطة. [بيانات المحطة من OpenStreetMap](https://www.openstreetmap.org/node/7153613351).
-
-التحليل المحلي يعمل بمجرد التشغيل. لتفعيل Gemini للويب، اضبط `GOOGLE_API_KEY` في ملف `.env` على الخادم. على الخادم الخاص، `RESQ_ALLOW_KEY_SAVE=1` يسمح بإعادة استخدام مفتاح Gemini المحفوظ قبل كده من واجهة Streamlit. في نسخة Streamlit المحلية، أدخل المفتاح أول مرة من الشريط الجانبي واضغط **احفظ مفتاح Gemini**. البرنامج يستخدمه تلقائيًا بعد تحديث الصفحة أو إعادة التشغيل، وتقدر تغيّره أو تمسحه من نفس المكان. المفتاح محفوظ في مجلد `.resq-local/` على الجهاز اللي بيشغّل التطبيق؛ المكان ده مستبعد من Git. فعّل `RESQ_ALLOW_KEY_SAVE=1` فقط لنسخة مستضافة خاصة بمشرف واحد. على النسخة المشتركة، أدخل المفتاح للجلسة أو عرّف `GOOGLE_API_KEY` في إعدادات الخادم أو ملف `.env` باستخدام `.env.example`. يمكن تغيير الموديل باستخدام `GEMINI_MODEL`. مع تفعيل Gemini يُرسل نص البلاغ للنموذج. يظهر مصدر التحليل لكل بلاغ. لو اتذكرت وفيات من غير عدد واضح، خانة الوفيات تفضل قيد التأكيد لحد ما المشرف يراجعها.
-
-الوحدات والمستشفيات افتراضية. نسخة الويب تحفظ البلاغات والخطة والقرارات والسجل في SQLite داخل `.resq-local/`. في نسخة Streamlit على خادم خاص، فعّل الحفظ باستخدام `RESQ_PERSIST_STATE=1` ويمكن تصدير السجل JSON من **سجل التشغيل**. البرنامج مخصص لدعم القرار داخل المحاكاة.
-
-## صفحات الموارد ومتابعة الميدان
-
-من **خطة الموارد** افتح صفحة الوحدة أو المستشفى من التخصيص أو من الدليل. كل صفحة تعرض البلاغ الجاري أو الإحالة، تفاصيل الحالة، واتجاهات الوصول. استخدم **تحديث للمشرف** لتسجيل حالة الميدان وطلب إمدادات إضافية مع وصف المطلوب. التحديث يظهر للمشرف في **متابعة الميدان** وبيتسجل في **سجل التشغيل**.
-
-أسطول المحاكاة فيه ١٣٦ وحدة ميدانية و٩ مستشفيات. اختبار السعة غطّى ٢٠ حريقًا متزامنًا، بكل بلاغ ٤ مصابين ومحاصرين اتنين، من غير حجز مزدوج أو نقص موارد في السيناريو. الموارد والمواقع افتراضية. التخصيص بيتحسب حسب نوع البلاغ وعدد المصابين والمحاصرين وسعة المستشفيات. المشرف يراجع طلب الإمداد من **متابعة الميدان**، يختار وحدة متاحة عند الموافقة أو يرفض مع كتابة السبب. الطاقم بيشوف القرار والوحدة المخصّصة، والسجل بيحفظ القرار للمراجعة. التخصيص جزء من المحاكاة.
-
-## Google Maps
-
-في **بلاغ جديد**، قرّب الخريطة واضغط على مكان الحادث. المبلّغ يقدر ينقل الدبوس بالضغط على نقطة تانية، والمشرف يقدر يراجعه ويعدّله على الخريطة قبل التسجيل. الإحداثيات لها الأولوية على وصف المكان وتفضل محفوظة عند إعادة التخطيط. اختيار الدبوس متاح داخل نطاق خريطة محاكاة القاهرة.
-
-- افتح موقع أي بلاغ معروف من **الخريطة والأولويات**، أو افتح اتجاهات القيادة من الوحدة إلى البلاغ ومن البلاغ إلى المستشفى من **خطة الموارد والاعتماد**. الروابط تعمل من غير مفتاح.
-- فعّل **Maps Embed API** في مشروع Google Cloud، ثم ضيف مفتاح الخرائط في `GOOGLE_MAPS_EMBED_KEY` داخل `.env` لو عايز تعرض خريطة Google حول البلاغ المختار داخل التطبيق. استخدم مفتاح خرائط مخصص للمتصفح، وقيّده بـ **Maps Embed API** وعناوين تشغيل التطبيق في **Website restrictions**، زي `http://127.0.0.1:8501/*` أثناء التشغيل المحلي أو عنوان المعاينة لو هتستخدم نسخة Cloud. الخيار ده متاح في واجهة Streamlit. واجهة الويب بتستخدم Leaflet وOpenStreetMap للخريطة الداخلية.
-- خريطة OpenStreetMap بتعرض كل علامات البلاغات والوحدات والمستشفيات. الخريطتان تحتاجان اتصالًا بالإنترنت. المسافات وأوقات الوصول داخل الخطة تقديرات محاكاة.
-
-[إعداد Maps Embed API](https://developers.google.com/maps/documentation/embed/get-api-key)
-
-## الاختبارات
+The web app saves the operation log in `.resq-local/operations.sqlite3` by default. Use a local or access-controlled instance for demonstrations and keep API keys and runtime data out of Git.
 
 ```bash
 python -m unittest discover -s tests -v
 ```
 
-[بنية المشروع](ARCHITECTURE.md) · [عرض المشروع](docs/ResQ_AI_Presentation.pdf)
+## Team
 
-## تقييم المشروع
+**Dispatchers** · Arab Open University AI Hackathon 2026
 
-[نتائج مقارنة فهم البلاغات واختبار ٢٠ طلب HTTP متزامن](evaluation/README_AR.md).
+## Project resources
+
+[Architecture](ARCHITECTURE.md) · [Project presentation](docs/ResQ_AI_Presentation.pdf) · [Arabic documentation](README_AR.md)
