@@ -4,6 +4,7 @@ from hashlib import sha256
 import logging
 import os
 from pathlib import Path
+from secrets import compare_digest
 import sqlite3
 from typing import Annotated, Literal
 from uuid import uuid4
@@ -12,6 +13,7 @@ from zoneinfo import ZoneInfo
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
+from fastapi.security import HTTPBasic
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StringConstraints
@@ -59,8 +61,6 @@ UNIT_STATUSES = {"en_route", "on_scene", "transporting", "completed", "blocked"}
 
 load_dotenv(Path(__file__).resolve().with_name(".env"))
 
-# Serve only on loopback or behind an authenticated private preview. The
-# operation store is shared across tabs and with the local Streamlit app.
 app = FastAPI(title="ResQ AI", docs_url=None, redoc_url=None, openapi_url=None)
 app.mount("/static", StaticFiles(directory=WEB_DIRECTORY, check_dir=False), name="static")
 
@@ -128,8 +128,35 @@ class SupportDecisionInput(BaseModel):
     revision: Revision
 
 
+demo_auth = HTTPBasic(realm="ReSQ AI Jury", auto_error=False)
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
 @app.middleware("http")
-async def disable_operation_caching(request: Request, call_next):
+async def protect_demo_and_disable_operation_caching(request: Request, call_next):
+    password = os.getenv("RESQ_DEMO_PASSWORD")
+    if request.url.path == "/health":
+        return await call_next(request)
+    if os.getenv("RESQ_REQUIRE_DEMO_AUTH") == "1" and not password:
+        return JSONResponse({"detail": "Demo access is not configured."}, status_code=503)
+    if password:
+        try:
+            credentials = await demo_auth(request)
+        except HTTPException:
+            credentials = None
+        if (
+            credentials is None
+            or not compare_digest(credentials.username, "jury")
+            or not compare_digest(credentials.password.encode(), password.encode())
+        ):
+            return Response(
+                status_code=401,
+                headers={"WWW-Authenticate": 'Basic realm="ReSQ AI Jury"', "Cache-Control": "no-store"},
+            )
     response = await call_next(request)
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"

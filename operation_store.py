@@ -1,9 +1,10 @@
+import os
 import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-STATE_FILE = Path(__file__).resolve().parent / ".resq-local" / "operations.sqlite3"
+STATE_FILE = Path(os.getenv("RESQ_STATE_FILE") or Path(__file__).resolve().parent / ".resq-local" / "operations.sqlite3")
 
 
 class StateConflict(Exception):
