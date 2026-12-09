@@ -1,11 +1,13 @@
-import copy, json, os
+import copy, json, os, sqlite3
 from datetime import datetime
+from zoneinfo import ZoneInfo
 import streamlit as st
 from html import escape
 import folium
 from streamlit_folium import st_folium
 from google_maps import google_maps_directions, google_maps_embed, google_maps_location
 from dotenv import load_dotenv
+from operation_store import StateConflict, load_operations, save_operations
 from gemini_key_store import read_saved_key, remove_saved_key, save_key
 from resq_engine import *
 
@@ -79,6 +81,40 @@ if "incidents" not in st.session_state:
     st.session_state.decision = "بانتظار المشرف"
     st.session_state.logs = []
 
+persistent_operations = os.getenv("RESQ_PERSIST_STATE", "") == "1" or (
+    os.getenv("RESQ_PERSIST_STATE") != "0"
+    and st.get_option("server.address") in {"localhost", "127.0.0.1", "::1"}
+)
+operation_fields = ("result", "incidents", "units", "hospitals", "next_id", "decision", "logs", "plan_revision")
+
+if persistent_operations and "operation_revision" not in st.session_state:
+    try:
+        revision, stored = load_operations()
+        if stored and st.session_state.result is not None:
+            st.warning("فيه سجل محفوظ. حدّث الصفحة لفتحه.")
+            st.stop()
+        st.session_state.update(stored)
+        st.session_state.operation_revision = revision
+    except (OSError, sqlite3.Error, ValueError):
+        st.error("تعذّر فتح سجل التشغيل المحفوظ.")
+        st.stop()
+
+
+def persist_operations():
+    if persistent_operations:
+        try:
+            st.session_state.operation_revision = save_operations(
+                st.session_state.operation_revision,
+                {field: st.session_state[field] for field in operation_fields},
+            )
+        except StateConflict:
+            st.error("السجل اتحدّث من تبويب تاني. حدّث الصفحة قبل أي تعديل جديد.")
+            st.stop()
+        except (OSError, sqlite3.Error, ValueError):
+            st.error("تعذّر حفظ التغييرات في سجل التشغيل.")
+            st.stop()
+
+
 if st.session_state.pop("clear_gemini_input", False):
     st.session_state.api_key = ""
 
@@ -100,7 +136,7 @@ def active_gemini_key():
     return configured_key or saved_key or st.session_state.get("api_key", "").strip()
 
 
-def run_pipeline(use_api=True, cases=None):
+def run_pipeline(use_api=True, cases=None, *, persist=True, event="تشغيل دورة الوكلاء الخمسة"):
     key = active_gemini_key() if use_api else ""
     with st.spinner("الوكلاء بيحللوا البلاغات وبيبنوا خطة الاستجابة..."):
         result = ResQOrchestrator().run(st.session_state.incidents if cases is None else cases, st.session_state.units, st.session_state.hospitals, key)
@@ -108,7 +144,9 @@ def run_pipeline(use_api=True, cases=None):
     st.session_state.result = result
     st.session_state.incidents = result["incidents"]
     st.session_state.decision = "بانتظار المشرف"
-    st.session_state.logs.append({"time":datetime.now().strftime("%H:%M:%S"),"event":"تشغيل دورة الوكلاء الخمسة","mode":result["model_mode"]})
+    st.session_state.logs.append({"time":datetime.now(ZoneInfo("Africa/Cairo")).strftime("%Y-%m-%d %H:%M:%S"),"event":event,"mode":result["model_mode"]})
+    if persist:
+        persist_operations()
 
 def pin_picker_state(name, revision, initial_pin=None):
     state_key = f"{name}_picker_state"
@@ -162,19 +200,20 @@ def save_report(draft, location, kind, counts, map_pin=None):
         "type": kind,
         "location": location,
         "location_confirmed": resolve_incident_location(location, map_pin)[0] is not None,
-        **counts,
-        "deaths": counts["deaths"] if counts["deaths"] is not None else 0,
+        **{field: count if count is not None else 0 for field, count in counts.items()},
         "deaths_unconfirmed": counts["deaths"] is None,
+        "injured_unconfirmed": counts["injured"] is None,
         "extraction_method": draft["extraction_method"].removesuffix(" · راجعه المشرف") + " · راجعه المشرف",
-        "uncertainties": ["عدد الوفيات محتاج تأكيد."] if counts["deaths"] is None else [],
+        "uncertainties": [f"عدد {COUNT_LABELS[field]} محتاج تأكيد." for field, count in counts.items() if count is None],
     }
     editing = draft.get("editing", False)
     incident = make_incident(draft["id"], draft["report"], location, map_pin)
     incident["reviewed_intake"] = reviewed
     cases = [case for case in st.session_state.incidents if case["id"] != draft["id"]]
-    run_pipeline(use_api=False, cases=[*cases, incident])
+    run_pipeline(use_api=False, cases=[*cases, incident], persist=False, event=f"حفظ البلاغ {draft['id']}")
     if not editing:
         st.session_state.next_id += 1
+    persist_operations()
     st.session_state.receipt = draft["id"]
     st.session_state.pop("draft", None)
     st.session_state.clear_report_inputs = True
@@ -188,7 +227,11 @@ def analyze_draft(draft):
 
 
 def deaths_display(incident):
-    return "قيد التأكيد" if incident.get("deaths_unconfirmed") else str(incident.get("deaths", 0))
+    return count_display(incident, "deaths")
+
+
+def count_display(incident, field):
+    return "قيد التأكيد" if incident.get(f"{field}_unconfirmed") else str(incident.get(field, 0))
 
 
 def refresh_audit():
@@ -252,12 +295,11 @@ with st.sidebar:
         run_pipeline(use_api=True); st.rerun()
     if st.button("إعادة سيناريو العرض من البداية", use_container_width=True):
         st.session_state.incidents=demo_incidents(); st.session_state.units=copy.deepcopy(INITIAL_UNITS)
-        st.session_state.hospitals=copy.deepcopy(INITIAL_HOSPITALS); st.session_state.next_id=4
+        st.session_state.hospitals=copy.deepcopy(INITIAL_HOSPITALS)
         for key in ("draft", "receipt"):
             st.session_state.pop(key, None)
         st.session_state.clear_report_inputs = True
-        st.session_state.logs=[]; st.session_state.decision="بانتظار المشرف"
-        run_pipeline(use_api=True); st.rerun()
+        run_pipeline(use_api=True, event="إعادة سيناريو العرض"); st.rerun()
     st.divider()
     st.markdown("### أنواع الموارد")
     st.caption("إسعاف · مطافئ · إنقاذ · مرور · مستشفيات")
@@ -265,7 +307,9 @@ with st.sidebar:
     st.caption("كل المركبات والسعات المعروضة افتراضية للمحاكاة. لا يوجد إرسال فعلي أو اتصال بجهات الطوارئ.")
 
 if st.session_state.result is None:
-    run_pipeline(use_api=False)
+    run_pipeline(use_api=False, persist=False)
+elif persistent_operations and st.session_state.operation_revision == 0 and (st.session_state.next_id > 4 or len(st.session_state.logs) > 1):
+    persist_operations()
 result=st.session_state.result
 incidents=result["incidents"]
 # Defensive schema repair: a partially populated/new incident must never crash the dashboard.
@@ -372,7 +416,7 @@ with tabs[0]:
             counts = {
                 key: column.number_input(
                     label, min_value=0, max_value=50, step=1,
-                    value=None if key == "deaths" and draft.get("deaths_unconfirmed") else draft[key],
+                    value=None if draft.get(f"{key}_unconfirmed") else draft[key],
                     placeholder="قيد التأكيد", key=f"review_{key}_{revision}",
                 )
                 for column, (key, label) in zip(dimensions, COUNT_LABELS.items())
@@ -392,7 +436,7 @@ with tabs[0]:
             if maps_url:
                 st.link_button("افتح موقع البلاغ في Google Maps", maps_url)
             st.write(f"الأولوية **{PRIORITY_AR[saved['priority']]} · {saved['score']}/100**")
-            st.caption(f"مصابون {saved['injured']} · محاصرون {saved['trapped']} · وفيات {deaths_display(saved)}")
+            st.caption(f"مصابون {count_display(saved, 'injured')} · محاصرون {saved['trapped']} · وفيات {deaths_display(saved)}")
             if saved["lat"] is None or saved["type"] == "Unclassified":
                 st.warning("البلاغ في انتظار استكمال الموقع أو النوع قبل تخصيص الموارد.")
         else:
@@ -405,7 +449,7 @@ with tabs[0]:
         with st.expander(f"{inc['id']} · {TYPE_AR[inc['type']]} · {PRIORITY_AR[inc['priority']]}"):
             st.text(inc["report"])
             st.text(f"{inc['location']} · {inc['geo_note']}")
-            st.write(f"مصابون {inc['injured']} · محاصرون {inc['trapped']} · وفيات {deaths_display(inc)}")
+            st.write(f"مصابون {count_display(inc, 'injured')} · محاصرون {inc['trapped']} · وفيات {deaths_display(inc)}")
             edit, reanalyze = st.columns(2)
             if edit.button("مراجعة بيانات البلاغ", key=f"review_case_{inc['id']}"):
                 st.session_state.draft = {**inc, "editing": True}
@@ -459,7 +503,7 @@ with tabs[1]:
                 if not maps_url:
                     continue
                 color={"Critical":"red","High":"orange","Medium":"blue","Low":"green"}.get(inc.get("priority"),"gray")
-                popup=f"<b>{inc['id']}</b><br>{TYPE_AR.get(inc.get('type'), 'بلاغ غير مصنف')}<br>{escape(inc['geo_note'])}<br>الخطورة: {inc.get('score',0)}/100<br>مصابون: {inc.get('injured',0)} · محاصرون: {inc.get('trapped',0)} · وفيات: {deaths_display(inc)}"
+                popup=f"<b>{inc['id']}</b><br>{TYPE_AR.get(inc.get('type'), 'بلاغ غير مصنف')}<br>{escape(inc['geo_note'])}<br>الخطورة: {inc.get('score',0)}/100<br>مصابون: {count_display(inc, 'injured')} · محاصرون: {inc.get('trapped',0)} · وفيات: {deaths_display(inc)}"
                 popup += f'<br><a href="{escape(maps_url)}" target="_blank" rel="noopener noreferrer">افتح في Google Maps</a>'
                 folium.Marker([inc["lat"],inc["lon"]],popup=folium.Popup(popup,max_width=300),tooltip=f"{inc['id']} · {PRIORITY_AR[inc['priority']]}",icon=folium.Icon(color=color,icon="fire" if inc.get("type")=="Fire" else "warning-sign",prefix="glyphicon")).add_to(fmap)
             assigned={a["unit_id"] for p in plans for a in p["assignments"]}
@@ -469,7 +513,12 @@ with tabs[1]:
             for h in st.session_state.hospitals:
                 folium.Marker([h["lat"],h["lon"]],tooltip=f"{h['name']} · سعة افتراضية {h['beds_available']} سرير",icon=folium.Icon(color="cadetblue",icon="plus-sign",prefix="glyphicon")).add_to(fmap)
             fmap.fit_bounds(CAIRO_MAP_BOUNDS)
-            st_folium(fmap,use_container_width=True,height=520,returned_objects=[])
+            overview_html = fmap.get_root().render()
+            if hasattr(st, "iframe"):
+                st.iframe(overview_html, height=520)
+            else:
+                from streamlit.components.v1 import html as component_html
+                component_html(overview_html, height=520)
         if provider == "Google Maps":
             st.caption("الخريطة بتعرض المنطقة المحيطة بالموقع المختار. خريطة OpenStreetMap بتعرض البلاغات والوحدات كلها.")
         else:
@@ -478,7 +527,7 @@ with tabs[1]:
         st.subheader("ترتيب البلاغات حسب الخطورة")
         for inc in sorted(incidents,key=lambda x:(PRIORITY_ORDER[x["priority"]],-x["score"])):
             css={"Critical":"risk-critical","High":"risk-high","Medium":"risk-medium","Low":"risk-low"}[inc["priority"]]
-            st.markdown(f'''<div class="panel"><b>{inc['id']} · {TYPE_AR.get(inc.get('type'), 'بلاغ غير مصنف')}</b><br><span class="subtle">{escape(inc['location'])}</span><br><span class="{css}">{PRIORITY_AR[inc['priority']]} · {inc['score']}/100</span><br>مصابون: {inc['injured']} · محاصرون: {inc['trapped']} · وفيات: {deaths_display(inc)}</div>''',unsafe_allow_html=True)
+            st.markdown(f'''<div class="panel"><b>{inc['id']} · {TYPE_AR.get(inc.get('type'), 'بلاغ غير مصنف')}</b><br><span class="subtle">{escape(inc['location'])}</span><br><span class="{css}">{PRIORITY_AR[inc['priority']]} · {inc['score']}/100</span><br>مصابون: {count_display(inc, 'injured')} · محاصرون: {inc['trapped']} · وفيات: {deaths_display(inc)}</div>''',unsafe_allow_html=True)
             maps_url = google_maps_location(inc)
             if maps_url:
                 st.link_button(f"Google Maps · {inc['id']}", maps_url)
@@ -501,7 +550,7 @@ with tabs[2]:
             if aid=="intake":
                 for item in tr["details"]:
                     st.text(f"{item['id']} · {TYPE_AR.get(item['type'], item['type'])} · {item['location']}")
-                    st.caption(f"{item['extraction_method']} · مصابون {item['injured']} · محاصرون {item['trapped']} · وفيات {deaths_display(item)}")
+                    st.caption(f"{item['extraction_method']} · مصابون {count_display(item, 'injured')} · محاصرون {item['trapped']} · وفيات {deaths_display(item)}")
             elif aid=="risk":
                 for item in tr["details"]:
                     st.write(f"{item['id']}: {PRIORITY_AR[item['priority']]} ({item['score']}/100) — "+"؛ ".join(item["reasons"]))
@@ -567,7 +616,8 @@ with tabs[3]:
                                   eta_minutes_estimate=max(3, round(distance * 3)),
                                   reason="اختيار المشرف")
         refresh_audit(); st.session_state.decision="تم تعديل الخطة — بانتظار اعتماد المشرف"
-        st.session_state.logs.append({"time":datetime.now().strftime("%H:%M:%S"),"event":"تعديل تخصيصات الموارد وإعادة التدقيق","mode":"Human edit"})
+        st.session_state.logs.append({"time":datetime.now(ZoneInfo("Africa/Cairo")).strftime("%Y-%m-%d %H:%M:%S"),"event":"تعديل تخصيصات الموارد وإعادة التدقيق","mode":"Human edit"})
+        persist_operations()
         st.rerun()
     audit=result["audit"]
     st.subheader("نتيجة مراجعة Supervisor Agent")
@@ -583,12 +633,14 @@ with tabs[3]:
     if a.button("اعتماد الخطة داخل المحاكاة",type="primary",use_container_width=True):
         if audit["passed"] and all(plan["status"] != "Needs review" for plan in plans):
             st.session_state.decision="معتمدة داخل المحاكاة"
-            st.session_state.logs.append({"time":datetime.now().strftime("%H:%M:%S"),"event":"اعتماد الخطة: "+(note or "بدون ملاحظات"),"mode":"Human approval"})
+            st.session_state.logs.append({"time":datetime.now(ZoneInfo("Africa/Cairo")).strftime("%Y-%m-%d %H:%M:%S"),"event":"اعتماد الخطة: "+(note or "بدون ملاحظات"),"mode":"Human approval"})
+            persist_operations()
             st.success("تم تسجيل اعتماد المشرف.")
         else: st.error("راجع التعارضات والبلاغات اللي لسه محتاجة تحديد النوع أو الموقع قبل الاعتماد.")
     if b.button("رفض الخطة وطلب إعادة التخطيط",use_container_width=True):
         st.session_state.decision="مرفوضة — مطلوب إعادة التخطيط"
-        st.session_state.logs.append({"time":datetime.now().strftime("%H:%M:%S"),"event":"رفض الخطة: "+(note or "لم يذكر سبب"),"mode":"Human rejection"})
+        st.session_state.logs.append({"time":datetime.now(ZoneInfo("Africa/Cairo")).strftime("%Y-%m-%d %H:%M:%S"),"event":"رفض الخطة: "+(note or "لم يذكر سبب"),"mode":"Human rejection"})
+        persist_operations()
         st.warning("تم تسجيل الرفض. اضغط إعادة تشغيل الوكلاء بعد تعديل الموارد أو البلاغات.")
     st.markdown(f"**حالة قرار المشرف:** {st.session_state.decision}")
     if st.button("إعادة التخطيط",use_container_width=True): run_pipeline(use_api=True); st.rerun()

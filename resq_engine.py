@@ -75,12 +75,14 @@ def _count_for_terms(text, terms):
     ])
     tentative_death_before = death_qualifiers + rf"\s+(?:(?:اذا|لو|ان|في|فيه|وجود|عدد)\s+)*(?:{numbers}\s+)?{subject}$"
     tentative_death_after = r"\s+(?:لسه\s+)?(?:غير|مش)\s+(?:مؤكده?|معروفه?|محدده?)(?!\w)"
+    coordinated = _phrase(INJURY_TERMS + DEATH_TERMS + TRAPPED_TERMS)
+    negative_prefix = negation + rf"\s+(?:(?:اي|في|فيه|فيه اي|حد|حد من|عدد|تم تسجيل)\s+)?(?:{numbers}\s+)?{subject}"
     matches = []
     negated = False
     for clause in re.split(r"[،,.؛;!?؟\n]|\s+(?:بس|لكن)\s+", text):
         for match in re.finditer(_phrase(terms + dual), clause):
             left, right = clause[:match.start()], clause[match.end():]
-            if re.search(negation + rf"\s+(?:(?:اي|في|فيه|فيه اي|حد|حد من|عدد|تم تسجيل)\s+)?(?:{numbers}\s+)?{subject}$", left):
+            if re.search(negative_prefix + rf"(?:{coordinated}\s+(?:(?:او|و)\s+)?)?$", left):
                 negated = True
                 continue
             if terms is DEATH_TERMS and (
@@ -144,12 +146,34 @@ def classify_type(report: str) -> str:
     return "Unclassified"
 
 
+MANY_CASUALTIES = ("كتير", "كتيرة", "كثير", "كثيرة", "عدد كبير", "أعداد كبيرة", "عشرات", "بكثرة")
+
+
+def mass_casualty_fields(text):
+    """Find qualitative counts next to a casualty or a coordinated casualty list."""
+    many = _phrase(MANY_CASUALTIES)
+    casualty = _phrase(INJURY_TERMS + DEATH_TERMS)
+    group = casualty + rf"(?:\s+(?:(?:و|او)\s+)?{casualty})?"
+    mentions = {
+        field for match in re.finditer(
+            rf"{many}\s+(?:من\s+)?({group})|({group})\s+{many}", text
+        )
+        for field in ("injured", "deaths")
+        if re.search(_phrase(COUNT_FIELDS[field]), match[1] or match[2])
+    }
+    return {field for field in mentions if _count_for_terms(text, COUNT_FIELDS[field])[0] > 0}
+
+
 def local_intake(report: str, confirmed_location: str = "", map_pin=None) -> dict:
     text = norm(report)
     kind = classify_type(report)
     pinned = map_pin_in_cairo(map_pin)
     location = confirmed_location.strip() or (MAP_PIN_LABEL if pinned else extract_location(report))
     counts = {key: _count_for_terms(text, terms) for key, terms in COUNT_FIELDS.items()}
+    mass_fields = mass_casualty_fields(text)
+    injured_unconfirmed = "injured" in mass_fields and not counts["injured"][1]
+    if injured_unconfirmed:
+        counts["injured"] = (0, False)
     deaths, deaths_explicit = counts["deaths"]
     deaths_unconfirmed = not deaths_explicit and (bool(deaths) or bool(re.search(_phrase(DEATH_TERMS), text)))
     if not deaths_explicit:
@@ -161,13 +185,16 @@ def local_intake(report: str, confirmed_location: str = "", map_pin=None) -> dic
         uncertainties.append("الموقع مش مذكور بوضوح.")
     for key, (count, explicit) in counts.items():
         if not explicit:
-            if key == "deaths" and deaths_unconfirmed:
+            if key == "injured" and injured_unconfirmed:
+                uncertainties.append("البلاغ بيذكر إصابات كتير، والعدد محتاج تأكيد.")
+            elif key == "deaths" and deaths_unconfirmed:
                 uncertainties.append("اتذكرت وفيات في البلاغ، والعدد محتاج تأكيد.")
             else:
                 message = f"عدد {COUNT_LABELS[key]} غير مذكور."
                 uncertainties.append(message + (" تم تقدير شخص واحد." if count else ""))
     return {"type": kind, "location": location or "غير محدد — مطلوب تأكيد",
             "deaths_unconfirmed": deaths_unconfirmed,
+            "injured_unconfirmed": injured_unconfirmed,
             **{key: value[0] for key, value in counts.items()}, "location_confirmed": pinned or bool(confirmed_location.strip()),
             "extraction_method": "تحليل محلي", "uncertainties": uncertainties}
 
@@ -346,6 +373,12 @@ def risk_score(inc:dict)->tuple[int,str,list[str]]:
     signals=[x for x in SEVERITY_TERMS if norm(x) in report]
     if signals: score+=15; reasons.append("مؤشرات خطورة إضافية: "+"، ".join(signals[:4]))
     if kind=="Fire" and any(x in report for x in ["مصنع","مخزن","غاز","كيماوي"]): score+=10; reasons.append("حريق بمنشأة أو مواد قد تزيد الخطر: +10")
+    mass_fields = mass_casualty_fields(report)
+    if "reviewed_intake" in inc:
+        mass_fields = {field for field in mass_fields if inc.get(f"{field}_unconfirmed") or inc.get(field, 0)}
+    if mass_fields or injured >= 5:
+        score = max(score, 80)
+        reasons.append("بلاغ عن إصابات أو وفيات بأعداد كبيرة. مطلوب مراجعة العدد بشكل عاجل.")
     score=min(100,score)
     priority="Critical" if deaths>0 or trapped>0 or score>=80 else "High" if (kind=="Road Accident" and injured>0) or score>=55 else "Medium" if score>=30 else "Low"
     return score,priority,reasons
@@ -406,14 +439,19 @@ def extract_reports(incidents, api_key=""):
                 report_text = norm(inc["report"])
                 for key in ("injured", "trapped"):
                     count, explicit = _count_for_terms(report_text, COUNT_FIELDS[key])
-                    inc[key] = count if explicit else max(count, _safe_count(ai.get(key)))
+                    if not local.get(f"{key}_unconfirmed"):
+                        inc[key] = count if explicit else max(count, _safe_count(ai.get(key)))
                 _, deaths_explicit = _count_for_terms(report_text, DEATH_TERMS)
                 if not deaths_explicit and not local["deaths_unconfirmed"] and _safe_count(ai.get("deaths")):
                     inc["deaths_unconfirmed"] = True
                     inc["uncertainties"].append("راجع الوفيات. العدد اللي اقترحه Gemini محتاج تأكيد من البلاغ.")
                 uncertainties = ai.get("uncertainties")
                 if isinstance(uncertainties, list):
-                    inc["uncertainties"].extend(x[:200] for x in uncertainties[:5] if isinstance(x, str))
+                    count_labels = _phrase(tuple(COUNT_LABELS.values()) + tuple(INJURY_TERMS + TRAPPED_TERMS + DEATH_TERMS))
+                    inc["uncertainties"].extend(
+                        x[:200] for x in uncertainties[:5]
+                        if isinstance(x, str) and not re.search(count_labels, norm(x))
+                    )
                 inc["extraction_method"] = "Gemini + تحقق محلي"
             elif error:
                 inc["uncertainties"] = [*local["uncertainties"], error]
@@ -428,7 +466,7 @@ class IntakeAgent:
     def run(self, incidents, api_key=""):
         started = time.perf_counter()
         used_model, error = extract_reports(incidents, api_key)
-        details = [{k: inc.get(k) for k in ("id", "report", "type", "location", "injured", "trapped", "deaths", "deaths_unconfirmed", "extraction_method", "geo_note", "uncertainties")}
+        details = [{k: inc.get(k) for k in ("id", "report", "type", "location", "injured", "trapped", "deaths", "deaths_unconfirmed", "injured_unconfirmed", "extraction_method", "geo_note", "uncertainties")}
                    for inc in incidents]
         mode = "Gemini + تحقق محلي" if used_model else "تحليل محلي أو بيانات مراجعة"
         summary = f"تم تجهيز {len(incidents)} بلاغ · {mode}"

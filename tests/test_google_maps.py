@@ -51,7 +51,8 @@ class GoogleMapsTests(unittest.TestCase):
         app = AppTest.from_file(APP_PATH).run()
         self.assertFalse(app.exception)
         self.assertTrue(any(el.proto.url.startswith("https://www.google.com/maps/search/?") for el in app.get("link_button")))
-        self.assertEqual(len(app.get("iframe")), 0)
+        self.assertEqual(len(app.get("iframe")), 1)
+        self.assertIn("tile.openstreetmap.org", app.get("iframe")[0].proto.srcdoc)
 
     def test_directions_follow_an_edited_unit_assignment(self):
         app = AppTest.from_file(APP_PATH).run()
