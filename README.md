@@ -66,7 +66,7 @@ python -m uvicorn web_api:app --host 127.0.0.1 --port 8501
 
 Open [http://127.0.0.1:8501](http://127.0.0.1:8501). To try the intake flow, paste this report, place a pin in Nasr City, analyze the report, and review the draft before saving it.
 
-> الحقونا، في حريقة في مخزن بمدينة نصر وفيه تلاتة محاصرين واتنين اتعوروا.
+> There's a fire in a warehouse in Nasr City. Three people are trapped and two are injured.
 
 Local text analysis works without an API key. To enable Gemini, set `GOOGLE_API_KEY` in the server environment or in a local `.env` based on [`.env.example`](.env.example). With Gemini enabled, the report text is sent to Google for analysis. Map tiles and directions require internet access.
 
@@ -84,12 +84,12 @@ The team represents the **Faculty of Computers and Information Technology at Inn
 
 | Team member | Program | Year |
 | --- | --- | --- |
-| Nourhan Mohamed Saeed (نورهان محمد سعيد) | Artificial Intelligence | Third year |
-| Anas Essam Mohamed (أنس عصام محمد) | Computer Science | Third year |
-| Ziad Bassem Gamil (زياد باسم جميل) | Artificial Intelligence | Third year |
-| Abdullah Hossam Siam (عبدالله حسام صيام) | Artificial Intelligence | Third year |
+| Nourhan Mohamed Saeed | Artificial Intelligence | Third year |
+| Anas Essam Mohamed | Computer Science | Third year |
+| Ziad Bassem Gamil | Artificial Intelligence | Third year |
+| Abdullah Hossam Siam | Artificial Intelligence | Third year |
 
-**Academic supervisor** — Dr. Ahmed Sayed Salama (د. أحمد سيد سلامة), Department of Computer Science.
+**Academic supervisor** — Dr. Ahmed Sayed Salama, Department of Computer Science.
 
 ## Project resources
 
