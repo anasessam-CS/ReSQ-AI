@@ -1,0 +1,34 @@
+name: Deploy jury demo to Hugging Face
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: jury-space
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare app files
+        run: |
+          mkdir -p "${RUNNER_TEMP}/resq-space"
+          cp README.md jury_space.py web_api.py resq_engine.py operation_store.py gemini_key_store.py google_maps.py requirements.txt "${RUNNER_TEMP}/resq-space/"
+          cp -r web "${RUNNER_TEMP}/resq-space/"
+      - name: Upload to jury Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          if [ -z "$HF_TOKEN" ]; then
+            echo "::error::Set the HF_TOKEN repository secret before running deployment."
+            exit 1
+          fi
+          python -m pip install "huggingface_hub>=1,<2"
+          hf upload anas1215/resq-ai-jury "${RUNNER_TEMP}/resq-space" . --repo-type space
