@@ -78,7 +78,18 @@ python -m unittest discover -s tests -v
 
 ## Team
 
-**Dispatchers** · Arab Open University AI Hackathon 2026
+**Dispatchers** · AOU AI Hackathon 2026
+
+The team represents the **Faculty of Computers and Information Technology at Innovation University** in the **Agentic AI and Autonomous Intelligent Systems** track.
+
+| Team member | Program | Year |
+| --- | --- | --- |
+| Nourhan Mohamed Saeed (نورهان محمد سعيد) | Artificial Intelligence | Third year |
+| Anas Essam Mohamed (أنس عصام محمد) | Computer Science | Third year |
+| Ziad Bassem Gamil (زياد باسم جميل) | Artificial Intelligence | Third year |
+| Abdullah Hossam Siam (عبدالله حسام صيام) | Artificial Intelligence | Third year |
+
+**Academic supervisor** — Dr. Ahmed Sayed Salama (د. أحمد سيد سلامة), Department of Computer Science.
 
 ## Project resources
 
