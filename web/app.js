@@ -1157,7 +1157,15 @@ function renderAgents() {
     details.dataset.step = id;
     details.open = seen.has(id) || (firstRender && index === 0);
     const header = node("summary", "agent-step-heading");
-    const heading = node("span", "agent-step-title", title);
+    const heading = node("span", "agent-step-title");
+    if (trace?.name) {
+      const officialName = node("bdi", "agent-official-name", trace.name);
+      officialName.dir = "ltr";
+      officialName.lang = "en";
+      heading.append(officialName, node("span", "agent-role-title", title));
+    } else {
+      heading.textContent = title;
+    }
     const meta = node("span", "agent-step-meta");
     const status = node("span", `badge ${trace?.status === "Replan required" ? "high" : "low"}`,
       TRACE_STATUS[trace?.status] || "في انتظار البيانات");
