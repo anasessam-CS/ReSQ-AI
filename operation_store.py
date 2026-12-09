@@ -32,3 +32,20 @@ def save_operations(revision, state):
             (revision + 1, data),
         )
     return revision + 1
+
+
+def update_operations(change):
+    """Apply a report registration under one database write lock."""
+    STATE_FILE.parent.mkdir(mode=0o700, exist_ok=True)
+    with closing(sqlite3.connect(STATE_FILE, timeout=30)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("CREATE TABLE IF NOT EXISTS operations (id INTEGER PRIMARY KEY, revision INTEGER, data TEXT)")
+        row = db.execute("SELECT revision, data FROM operations WHERE id = 1").fetchone()
+        revision, state = (row[0], json.loads(row[1])) if row else (0, {})
+        snapshot, updated = change(revision, state)
+        if updated is not None:
+            db.execute(
+                "INSERT OR REPLACE INTO operations VALUES (1, ?, ?)",
+                (revision + 1, json.dumps(updated, ensure_ascii=False, allow_nan=False)),
+            )
+    return snapshot

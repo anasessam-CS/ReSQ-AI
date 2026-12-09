@@ -37,6 +37,7 @@ const LOG_TYPES = {
   "Human approval": "اعتماد",
   "Human rejection": "رفض",
   "Human edit": "تعديل",
+  "Support decision": "قرار إمداد",
   "Field report": "تحديث ميداني",
   "Local parser": "تحليل محلي",
   "Local fallback": "تحليل محلي",
@@ -59,6 +60,7 @@ const state = {
   unitRequest: 0,
   feedbackPending: false,
   fieldRevision: -1,
+  fieldSnapshot: null,
   fieldReports: [],
   toastTimer: null,
 };
@@ -538,7 +540,7 @@ async function previewReport(event) {
       return;
     }
     const incident = response.incident || response;
-    state.reportPreview = { body };
+    state.reportPreview = { body, idempotencyKey: crypto.randomUUID() };
     renderPreview(incident);
   } catch (error) {
     banner($("#report-success"), error.message, true);
@@ -564,8 +566,10 @@ async function saveReport(event) {
       return;
     }
   }
-  const knownIds = new Set(state.operations.incidents.map(({ id }) => id));
-  const body = { ...state.reportPreview.body, revision: state.operations.revision };
+  const body = {
+    ...state.reportPreview.body, revision: state.operations.revision,
+    idempotency_key: state.reportPreview.idempotencyKey,
+  };
   for (const field of ["type", "location", "injured", "trapped", "deaths"]) {
     const input = form.elements.namedItem(field);
     if (input) {
@@ -581,7 +585,7 @@ async function saveReport(event) {
   form.setAttribute("aria-busy", "true");
   try {
     const operations = await request("/api/reports", body);
-    const added = operations.incidents.find(({ id }) => !knownIds.has(id));
+    const added = operations.incidents.find(({ id }) => id === operations.saved_incident_id);
     if (added) {
       state.activeIncident = added.id;
       if ($("#incident-search")) $("#incident-search").value = "";
@@ -681,13 +685,14 @@ function renderResources() {
         copy.append(
           node("strong", "", resource?.label || UNIT_TYPES[assignment.kind] || assignment.unit_id),
           unitLink(assignment.unit_id),
+          ...(assignment.support_request_id ? [node("span", "badge muted", "إمداد إضافي")] : []),
           node("span", "", `${number(assignment.distance_km)} كم · ${number(assignment.eta_minutes_estimate)} د تقريبًا`),
         );
         row.append(copy);
         const href = point(resource) ? directions(incident, resource) : null;
         if (href) row.append(mapLink(href, "الاتجاهات"));
         const replacements = operations.units.filter((unit) => unit.kind === assignment.kind && unit.status === "Available" && !assigned.has(unit.id));
-        if (replacements.length) {
+        if (replacements.length && !assignment.support_request_id) {
           const select = node("select", "assignment-select");
           select.setAttribute("aria-label", `تغيير الوحدة ${assignment.unit_id} في البلاغ ${plan.incident_id}`);
           select.add(new Option("غيّر الوحدة", ""));
@@ -779,6 +784,77 @@ function reportTime(report) {
   return timestamp;
 }
 
+const supportDrafts = new Map();
+
+function supportControls(report) {
+  const form = node("form", "support-decision");
+  form.setAttribute("aria-label", `مراجعة طلب الإمداد للبلاغ ${report.incident_id}`);
+  const select = node("select");
+  select.name = "unit";
+  select.setAttribute("aria-label", "وحدة الإمداد");
+  select.add(new Option("اختار وحدة متاحة", ""));
+  const { plan, units } = state.fieldSnapshot || state.operations;
+  const used = new Set(plan.flatMap(({ assignments }) => assignments.map(({ unit_id }) => unit_id)));
+  for (const unit of units.filter((unit) => unit.status === "Available" && !used.has(unit.id))) {
+    select.add(new Option(`${unit.label || unit.kind} · ${unit.id}`, unit.id));
+  }
+  const reason = node("input");
+  reason.name = "note";
+  reason.placeholder = "سبب القرار";
+  reason.maxLength = 1000;
+  reason.required = true;
+  reason.setAttribute("aria-label", "سبب قرار الإمداد");
+  const draft = supportDrafts.get(report.id);
+  if (draft) {
+    select.value = draft.unit;
+    reason.value = draft.note;
+  }
+  form.addEventListener("input", () => supportDrafts.set(report.id, { unit: select.value, note: reason.value }));
+  form.append(select, reason);
+  const actions = node("div", "button-row");
+  for (const [decision, label, style] of [
+    ["approve", "اعتمد الإمداد", "primary"],
+    ["reject", "ارفض الطلب", "secondary"],
+  ]) {
+    const button = node("button", `button ${style}`, label);
+    button.type = "submit";
+    button.value = decision;
+    actions.append(button);
+  }
+  form.append(actions);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const decision = event.submitter?.value;
+    if (!decision) return;
+    if (decision === "approve" && !select.value) {
+      notify("اختار وحدة الإمداد الأول.", true);
+      select.focus();
+      return;
+    }
+    if (!reason.value.trim()) {
+      notify("اكتب سبب القرار.", true);
+      reason.focus();
+      return;
+    }
+    for (const button of actions.querySelectorAll("button")) button.disabled = true;
+    try {
+      const operations = await request(`/api/support/${encodeURIComponent(report.id)}/decision`, {
+        decision, unit_id: decision === "approve" ? select.value : null,
+        note: reason.value.trim(), revision: (state.fieldSnapshot || state.operations).revision,
+      });
+      supportDrafts.delete(report.id);
+      acceptOperations(operations);
+      notify("اتسجّل قرار الإمداد وظهر في صفحة الطاقم.");
+    } catch (error) {
+      if (error.status === 409) await refreshOperations().catch(() => {});
+      notify(error.message, true);
+    } finally {
+      for (const button of actions.querySelectorAll("button")) button.disabled = false;
+    }
+  });
+  return form;
+}
+
 function fieldReportRow(report, includeUnit = false) {
   const row = node("article", `field-report-row field-update${report.support_requested ? " is-support" : ""}`);
   const header = node("div", "field-report-heading");
@@ -787,7 +863,19 @@ function fieldReportRow(report, includeUnit = false) {
   row.append(header, node("strong", "field-report-status", FIELD_STATUSES[report.status] || "تحديث ميداني"));
   if (report.note) row.append(node("p", "field-report-note", report.note));
   if (report.support_requested) {
-    row.append(node("p", "support-alert", report.support_note ? `طلب دعم · ${report.support_note}` : "طلب دعم"));
+    row.append(node("p", "support-alert", `طلب دعم · ${report.support_note}`));
+    const response = report.support_response;
+    if (response) {
+      const decision = node("div", "support-response");
+      const approved = response.decision === "approve";
+      decision.append(node("strong", "", approved ? "الإمداد اتعمد" : "الطلب اترفض"), reportTime(response));
+      if (approved && response.unit_id) decision.append(unitLink(response.unit_id, response.unit_label || response.unit_id));
+      if (response.note) decision.append(node("p", "", response.note));
+      row.append(decision);
+    } else {
+      row.append(node("p", "field-hint", "الطلب في انتظار قرار المشرف."));
+      if (includeUnit && state.operations) row.append(supportControls(report));
+    }
   }
   return row;
 }
@@ -797,24 +885,15 @@ function renderFieldAlerts() {
   if (!container) return;
   const reports = state.fieldReports.slice().reverse();
   const latest = new Map();
-  const support = new Map();
+  const requests = reports.filter((report) => report.support_requested);
   for (const report of reports) {
     const key = `${report.unit_id}/${report.incident_id}`;
     if (!latest.has(key)) latest.set(key, report);
-    if (report.support_requested && !support.has(key)) support.set(key, report);
   }
-  const rows = Array.from(latest, ([key, report]) => {
-    const row = fieldReportRow(report, true);
-    const lastSupport = support.get(key);
-    if (lastSupport && lastSupport !== report) {
-      const request = node("div", "support-alert");
-      request.append(node("strong", "", "آخر طلب دعم مسجّل"), reportTime(lastSupport));
-      if (lastSupport.support_note) request.append(node("p", "", lastSupport.support_note));
-      row.classList.add("is-support");
-      row.append(request);
-    }
-    return row;
-  });
+  const open = requests.filter((item) => !item.support_response);
+  const closed = requests.filter((item) => item.support_response);
+  const active = Array.from(latest.values()).filter((item) => !item.support_requested);
+  const rows = [...open, ...active, ...closed].map((item) => fieldReportRow(item, true));
   container.replaceChildren(...(rows.length ? rows : [empty("لسه مفيش تحديثات من الوحدات.")]));
 }
 
@@ -992,6 +1071,7 @@ async function submitUnitFeedback(event) {
 function updateFieldInbox(operations) {
   if (operations.revision <= state.fieldRevision) return;
   state.fieldRevision = operations.revision;
+  state.fieldSnapshot = operations;
   state.fieldReports = operations.field_reports || [];
   if (!$("#field-alerts")?.contains(document.activeElement)) renderFieldAlerts();
 }
@@ -1006,6 +1086,25 @@ async function pollFieldInbox() {
     // Manual refresh remains available and reports connection errors.
   } finally {
     pollingInbox = false;
+  }
+}
+
+let pollingUnit = false;
+async function pollUnit() {
+  if (document.hidden || state.view !== "unit" || !state.unitId || !state.unitSnapshot ||
+      state.feedbackPending || pollingUnit || document.activeElement?.matches("#unit-feedback-form :is(input,select,textarea)")) return;
+  pollingUnit = true;
+  const unitId = state.unitId;
+  const ticket = state.unitRequest;
+  try {
+    const snapshot = await request(`/api/units/${encodeURIComponent(unitId)}`);
+    if (state.unitId === unitId && state.unitRequest === ticket && !state.feedbackPending &&
+        snapshot.revision > state.unitSnapshot.revision &&
+        !document.activeElement?.matches("#unit-feedback-form :is(input,select,textarea)")) acceptUnit(snapshot);
+  } catch {
+    // Manual refresh remains available if connection is interrupted.
+  } finally {
+    pollingUnit = false;
   }
 }
 
@@ -1058,6 +1157,7 @@ function wireInteractions() {
     if (!event.currentTarget.contains(event.relatedTarget)) queueMicrotask(renderFieldAlerts);
   });
   window.setInterval(pollFieldInbox, 15000);
+  window.setInterval(pollUnit, 15000);
   $("#report-form")?.addEventListener("submit", previewReport);
   $("#report-form")?.addEventListener("input", () => {
     invalidatePreview();

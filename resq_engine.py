@@ -554,10 +554,25 @@ class ResourceAgent:
         for h in hospitals: inventory.setdefault("Hospitals",[]).append({"id":h["id"],"beds_available":h["beds_available"],"status":h["status"]})
         return Trace("resource",self.name,self.name_ar,"Completed",f"{len(units)} وحدات و{len(hospitals)} مستشفيات محاكاة","جرد التوفر والمسافات","تم فحص حالة الوحدات وسعة المستشفيات والمسافات من كل بلاغ.",[inventory],round((time.perf_counter()-t)*1000))
 
+def support_allocations(field_reports):
+    allocations = {}
+    for report in field_reports:
+        response = report.get("support_response") or {}
+        if response.get("decision") == "approve":
+            allocations.setdefault(report["incident_id"], []).append((response["unit_id"], report["id"]))
+    return allocations
+
+
 class PlanningAgent:
     name="Planning Agent"; name_ar="تخطيط الاستجابة وتوزيع الموارد"
-    def run(self,incidents,units,hospitals):
+    def run(self,incidents,units,hospitals,allocations=None):
         t=time.perf_counter(); free=[u for u in units if u["status"]=="Available"]; used=set(); hospital_beds={h["id"]:int(h["beds_available"]) for h in hospitals}; plans=[]
+        all_units = {unit["id"]: unit for unit in units}
+        supported = {
+            incident["id"]: (allocations or {}).get(incident["id"], [])
+            for incident in incidents if incident["lat"] is not None and incident["type"] != "Unclassified"
+        }
+        used.update(unit_id for entries in supported.values() for unit_id, _ in entries)
         for inc in sorted(incidents,key=lambda x:(PRIORITY_ORDER[x["priority"]],-x["score"])):
             if inc["lat"] is None or inc["type"] == "Unclassified":
                 plans.append({"incident_id": inc["id"], "priority": inc["priority"], "score": inc["score"],
@@ -569,6 +584,17 @@ class PlanningAgent:
                 if not options: missing.append(kind); continue
                 unit=min(options,key=lambda u:haversine_km(inc,u)); used.add(unit["id"]); d=round(haversine_km(inc,unit),1)
                 assignments.append({"unit_id":unit["id"],"kind":kind,"distance_km":d,"eta_minutes_estimate":max(3,round(d*3)),"reason":f"أقرب وحدة متاحة من نوع {UNIT_AR[kind]} مع احترام أولوية البلاغ"})
+            for unit_id, request_id in supported.get(inc["id"], []):
+                unit = all_units.get(unit_id)
+                if unit:
+                    if unit["status"] == "Available" and unit["kind"] in missing:
+                        missing.remove(unit["kind"])
+                    distance = round(haversine_km(inc, unit), 1)
+                    assignments.append({
+                        "unit_id": unit_id, "kind": unit["kind"], "distance_km": distance,
+                        "eta_minutes_estimate": max(3, round(distance * 3)),
+                        "reason": "إمداد اعتمده المشرف", "support_request_id": request_id,
+                    })
             hospital=None; injured=int(inc.get("injured",0))
             if injured:
                 candidates=[h for h in hospitals if h["status"]=="Available" and hospital_beds[h["id"]]>=injured]
@@ -616,14 +642,15 @@ class ResQState(TypedDict, total=False):
     audit: dict
     error: Any
     used_model: bool
+    allocations: dict
 
 class ResQOrchestrator:
     """Five specialist nodes over one shared state. Uses LangGraph when installed."""
-    def run(self,incidents,units,hospitals=None,api_key=""):
+    def run(self,incidents,units,hospitals=None,api_key="",*,allocations=None):
         started=time.perf_counter()
         state={"cases":[dict(x) for x in incidents],"fleet":[dict(x) for x in units],
                "hospitals":[dict(x) for x in (INITIAL_HOSPITALS if hospitals is None else hospitals)],
-               "api_key":api_key,"traces":[],"messages":[],"plans":[],"audit":{},"error":None}
+               "api_key":api_key,"allocations":allocations or {},"traces":[],"messages":[],"plans":[],"audit":{},"error":None}
         def intake_node(s):
             tr,used_model,err=IntakeAgent().run(s["cases"],s["api_key"])
             return {"cases":s["cases"],"traces":s["traces"]+[tr.dict()],"error":err,"used_model":used_model,
@@ -637,7 +664,7 @@ class ResQOrchestrator:
             return {"traces":s["traces"]+[tr.dict()],
                     "messages":s["messages"]+[{"from":"Resource","to":"Planning","message":"تم تسليم الوحدات المتاحة وسعات المستشفيات والمسافات."}]}
         def planning_node(s):
-            tr,plans=PlanningAgent().run(s["cases"],s["fleet"],s["hospitals"])
+            tr,plans=PlanningAgent().run(s["cases"],s["fleet"],s["hospitals"],s["allocations"])
             return {"plans":plans,"traces":s["traces"]+[tr.dict()],
                     "messages":s["messages"]+[{"from":"Planning","to":"Supervisor","message":"تم تسليم الخطة المرتبة وأسباب كل تخصيص."}]}
         def supervisor_node(s):

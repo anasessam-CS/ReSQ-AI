@@ -81,12 +81,13 @@ if "incidents" not in st.session_state:
     st.session_state.decision = "بانتظار المشرف"
     st.session_state.logs = []
 st.session_state.setdefault("field_reports", [])
+st.session_state.setdefault("report_requests", {})
 
 persistent_operations = os.getenv("RESQ_PERSIST_STATE", "") == "1" or (
     os.getenv("RESQ_PERSIST_STATE") != "0"
     and st.get_option("server.address") in {"localhost", "127.0.0.1", "::1"}
 )
-operation_fields = ("result", "incidents", "units", "hospitals", "next_id", "decision", "logs", "plan_revision", "field_reports")
+operation_fields = ("result", "incidents", "units", "hospitals", "next_id", "decision", "logs", "plan_revision", "field_reports", "report_requests")
 
 if persistent_operations and "operation_revision" not in st.session_state:
     try:
@@ -141,7 +142,7 @@ def run_pipeline(use_api=True, cases=None, *, persist=True, event="تشغيل د
     key = active_gemini_key() if use_api else ""
     units, hospitals = merge_simulation_resources(st.session_state.units, st.session_state.hospitals)
     with st.spinner("الوكلاء بيحللوا البلاغات وبيبنوا خطة الاستجابة..."):
-        result = ResQOrchestrator().run(st.session_state.incidents if cases is None else cases, units, hospitals, key)
+        result = ResQOrchestrator().run(st.session_state.incidents if cases is None else cases, units, hospitals, key, allocations=support_allocations(st.session_state.field_reports))
     st.session_state.plan_revision = st.session_state.get("plan_revision", 0) + 1
     st.session_state.result = result
     st.session_state.incidents = result["incidents"]
@@ -604,6 +605,8 @@ with tabs[3]:
     edits=[]
     for plan in plans:
         for idx,assignment in enumerate(plan["assignments"]):
+            if assignment.get("support_request_id"):
+                continue
             options=[u["id"] for u in units if u["kind"]==assignment["kind"]]
             if options:
                 current=assignment["unit_id"]

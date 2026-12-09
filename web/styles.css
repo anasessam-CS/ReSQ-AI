@@ -285,3 +285,8 @@ textarea { resize: vertical; }
 .resource-topline #field-alerts, .resource-topline .resource-cards { max-height: 340px; overflow: auto; }
 .field-update.is-support { border-inline-start-color: #b36b26; }
 @media (max-width: 850px) { .resource-topline { grid-template-columns: minmax(0,1fr); } }
+
+.support-decision { display: grid; gap: 8px; margin-block-start: 7px; padding: 9px; border: 1px solid #e6dac4; border-radius: 8px; background: #fcfaf3; }
+.support-decision .button { flex: 1; min-height: 36px; font-size: 12px; }
+.support-response { display: flex; flex-wrap: wrap; gap: 5px 12px; background: #eef4ec; border-radius: 6px; padding: 7px 9px; }
+.support-response p { flex-basis: 100%; }

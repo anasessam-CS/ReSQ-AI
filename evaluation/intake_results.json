@@ -1,0 +1,317 @@
+{
+  "reference": "32 manually annotated synthetic Egyptian-Arabic reports",
+  "local": {
+    "mode": "local",
+    "cases": 32,
+    "gemini_served_cases": 0,
+    "failed_batches": [],
+    "correct_per_field": {
+      "type": 31,
+      "location": 30,
+      "injured": 28,
+      "trapped": 26,
+      "deaths": 32,
+      "priority": 23
+    },
+    "critical": {
+      "detected": 11,
+      "missed": 8,
+      "false_alarms": 0
+    },
+    "batch_latency_ms": [
+      11,
+      9,
+      11,
+      8,
+      8,
+      8,
+      8,
+      9
+    ],
+    "errors": [
+      {
+        "id": "S02",
+        "mismatches": {
+          "type": {
+            "reference": "Road Accident",
+            "predicted": "Unclassified"
+          }
+        }
+      },
+      {
+        "id": "S04",
+        "mismatches": {
+          "trapped": {
+            "reference": 1,
+            "predicted": 0
+          },
+          "priority": {
+            "reference": "Critical",
+            "predicted": "Medium"
+          }
+        }
+      },
+      {
+        "id": "S05",
+        "mismatches": {
+          "injured": {
+            "reference": 1,
+            "predicted": 0
+          },
+          "priority": {
+            "reference": "Critical",
+            "predicted": "Low"
+          }
+        }
+      },
+      {
+        "id": "S07",
+        "mismatches": {
+          "trapped": {
+            "reference": null,
+            "predicted": 1
+          }
+        }
+      },
+      {
+        "id": "S10",
+        "mismatches": {
+          "injured": {
+            "reference": 5,
+            "predicted": 1
+          },
+          "priority": {
+            "reference": "Critical",
+            "predicted": "High"
+          }
+        }
+      },
+      {
+        "id": "S13",
+        "mismatches": {
+          "location": {
+            "reference": null,
+            "predicted": "كوبري مش عارف اسمه"
+          },
+          "trapped": {
+            "reference": 1,
+            "predicted": 0
+          },
+          "priority": {
+            "reference": "Critical",
+            "predicted": "Medium"
+          }
+        }
+      },
+      {
+        "id": "S18",
+        "mismatches": {
+          "injured": {
+            "reference": 2,
+            "predicted": 1
+          }
+        }
+      },
+      {
+        "id": "S19",
+        "mismatches": {
+          "injured": {
+            "reference": 1,
+            "predicted": 0
+          },
+          "priority": {
+            "reference": "Critical",
+            "predicted": "Low"
+          }
+        }
+      },
+      {
+        "id": "S21",
+        "mismatches": {
+          "trapped": {
+            "reference": null,
+            "predicted": 1
+          }
+        }
+      },
+      {
+        "id": "S26",
+        "mismatches": {
+          "trapped": {
+            "reference": 1,
+            "predicted": 0
+          },
+          "priority": {
+            "reference": "Critical",
+            "predicted": "Medium"
+          }
+        }
+      },
+      {
+        "id": "S28",
+        "mismatches": {
+          "priority": {
+            "reference": "Critical",
+            "predicted": "Medium"
+          }
+        }
+      },
+      {
+        "id": "S29",
+        "mismatches": {
+          "priority": {
+            "reference": "High",
+            "predicted": "Low"
+          }
+        }
+      },
+      {
+        "id": "S31",
+        "mismatches": {
+          "location": {
+            "reference": [
+              30.04,
+              31.225
+            ],
+            "predicted": "الكورنيش"
+          },
+          "trapped": {
+            "reference": 2,
+            "predicted": 0
+          },
+          "priority": {
+            "reference": "Critical",
+            "predicted": "Medium"
+          }
+        }
+      }
+    ]
+  },
+  "gemini": {
+    "mode": "gemini_plus_local",
+    "cases": 32,
+    "gemini_served_cases": 32,
+    "failed_batches": [],
+    "correct_per_field": {
+      "type": 32,
+      "location": 30,
+      "injured": 30,
+      "trapped": 29,
+      "deaths": 32,
+      "priority": 27
+    },
+    "critical": {
+      "detected": 15,
+      "missed": 4,
+      "false_alarms": 0
+    },
+    "batch_latency_ms": [
+      2446,
+      1529,
+      3716,
+      2870,
+      4782,
+      1429,
+      2876,
+      1722
+    ],
+    "errors": [
+      {
+        "id": "S04",
+        "mismatches": {
+          "injured": {
+            "reference": 0,
+            "predicted": 1
+          }
+        }
+      },
+      {
+        "id": "S05",
+        "mismatches": {
+          "priority": {
+            "reference": "Critical",
+            "predicted": "Medium"
+          }
+        }
+      },
+      {
+        "id": "S07",
+        "mismatches": {
+          "trapped": {
+            "reference": null,
+            "predicted": 1
+          }
+        }
+      },
+      {
+        "id": "S13",
+        "mismatches": {
+          "location": {
+            "reference": null,
+            "predicted": "كوبري مش عارف اسمه"
+          }
+        }
+      },
+      {
+        "id": "S19",
+        "mismatches": {
+          "priority": {
+            "reference": "Critical",
+            "predicted": "Medium"
+          }
+        }
+      },
+      {
+        "id": "S21",
+        "mismatches": {
+          "trapped": {
+            "reference": null,
+            "predicted": 1
+          }
+        }
+      },
+      {
+        "id": "S28",
+        "mismatches": {
+          "priority": {
+            "reference": "Critical",
+            "predicted": "Medium"
+          }
+        }
+      },
+      {
+        "id": "S29",
+        "mismatches": {
+          "priority": {
+            "reference": "High",
+            "predicted": "Low"
+          }
+        }
+      },
+      {
+        "id": "S31",
+        "mismatches": {
+          "location": {
+            "reference": [
+              30.04,
+              31.225
+            ],
+            "predicted": "الكورنيش"
+          },
+          "injured": {
+            "reference": 0,
+            "predicted": 2
+          },
+          "trapped": {
+            "reference": 2,
+            "predicted": 0
+          },
+          "priority": {
+            "reference": "Critical",
+            "predicted": "High"
+          }
+        }
+      }
+    ]
+  }
+}

@@ -1,5 +1,6 @@
 from datetime import datetime
 from json import JSONDecodeError
+from hashlib import sha256
 import logging
 import os
 from pathlib import Path
@@ -9,14 +10,14 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StringConstraints
 
 from gemini_key_store import read_saved_key
-from operation_store import StateConflict, load_operations, save_operations
+from operation_store import StateConflict, load_operations, save_operations, update_operations
 from resq_engine import (
     COUNT_LABELS,
     MAP_PIN_LABEL,
@@ -31,6 +32,7 @@ from resq_engine import (
     merge_simulation_resources,
     resolve_incident_location,
     risk_score,
+    support_allocations,
 )
 
 
@@ -82,6 +84,7 @@ class ReportInput(BaseModel):
 
 class ReviewedReportInput(ReportInput):
     revision: Revision
+    idempotency_key: Annotated[str, StringConstraints(min_length=16, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")] | None = None
     type: Literal["Fire", "Road Accident", "Water Rescue", "Medical Emergency", "Unclassified"] | None = None
     injured: Count | None = None
     trapped: Count | None = None
@@ -114,6 +117,15 @@ class FieldFeedbackInput(BaseModel):
     support_requested: StrictBool = False
     support_note: NoteText = ""
     revision: Revision | None = None
+
+
+class SupportDecisionInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    decision: Literal["approve", "reject"]
+    unit_id: ResourceId | None = None
+    note: Annotated[str, StringConstraints(min_length=1, max_length=1000)]
+    revision: Revision
 
 
 @app.middleware("http")
@@ -191,14 +203,20 @@ def _operations(expected_revision=None):
         raise HTTPException(503, "تعذر قراءة سجل التشغيل المحفوظ.") from None
     if expected_revision is not None and revision != expected_revision:
         raise StateConflict
+    return _prepare_operations(revision, state)
+
+
+def _prepare_operations(revision, state):
     units, hospitals = merge_simulation_resources(state.get("units", []), state.get("hospitals", []))
     state.update(units=units, hospitals=hospitals)
     state.setdefault("field_reports", [])
+    state.setdefault("report_requests", {})
     if not state.get("result"):
         result = ResQOrchestrator().run(
             state.get("incidents", demo_incidents()),
             units,
             hospitals,
+            allocations=support_allocations(state["field_reports"]),
         )
         state = {
             **state,
@@ -288,7 +306,7 @@ def _reviewed_incident(payload: ReviewedReportInput, incident_id: str):
             count = getattr(payload, field)
             reviewed[field] = count if count is not None else 0
             reviewed[f"{field}_unconfirmed"] = count is None
-    if payload.model_fields_set - {"report", "revision"}:
+    if payload.model_fields_set - {"report", "revision", "idempotency_key"}:
         reviewed["extraction_method"] = "بيانات راجعها المشرف"
         reviewed["uncertainties"] = [
             f"عدد {COUNT_LABELS[field]} محتاج تأكيد."
@@ -357,12 +375,12 @@ def preview_report(payload: ReportInput):
     return draft
 
 
-@app.post("/api/reports", status_code=201, dependencies=[Depends(require_json)])
-def save_report(payload: ReviewedReportInput):
-    _validate_pin(payload.pin)
-    revision, state = _operations(payload.revision)
+def _register_report(payload, state):
     incident = _reviewed_incident(payload, f"INC-{state['next_id']:03d}")
-    result = ResQOrchestrator().run([*state["incidents"], incident], state["units"], state["hospitals"])
+    result = ResQOrchestrator().run(
+        [*state["incidents"], incident], state["units"], state["hospitals"],
+        allocations=support_allocations(state["field_reports"]),
+    )
     state.update(
         result=result,
         incidents=result["incidents"],
@@ -371,6 +389,77 @@ def save_report(payload: ReviewedReportInput):
         decision=DECISION_PENDING,
     )
     _log(state, f"حفظ البلاغ {incident['id']}", result["model_mode"])
+    return incident["id"]
+
+
+@app.post("/api/reports", status_code=201, dependencies=[Depends(require_json)])
+def save_report(payload: ReviewedReportInput, response: Response):
+    _validate_pin(payload.pin)
+    if payload.idempotency_key is None:
+        revision, state = _operations(payload.revision)
+        _register_report(payload, state)
+        return _operation_snapshot(save_operations(revision, state), state)
+
+    fingerprint = sha256(payload.model_dump_json(exclude={"revision", "idempotency_key"}).encode()).hexdigest()
+
+    def register(revision, state):
+        revision, state = _prepare_operations(revision, state)
+        receipts = state["report_requests"]
+        previous = receipts.get(payload.idempotency_key)
+        if previous:
+            if previous["fingerprint"] != fingerprint:
+                raise HTTPException(409, "مفتاح التسجيل ده مستخدم مع بيانات بلاغ مختلفة.")
+            response.status_code = 200
+            return {**_operation_snapshot(revision, state), "saved_incident_id": previous["incident_id"]}, None
+        incident_id = _register_report(payload, state)
+        receipts[payload.idempotency_key] = {"fingerprint": fingerprint, "incident_id": incident_id}
+        return {**_operation_snapshot(revision + 1, state), "saved_incident_id": incident_id}, state
+
+    return update_operations(register)
+
+
+@app.post("/api/support/{request_id}/decision", dependencies=[Depends(require_json)])
+def decide_support(request_id: str, payload: SupportDecisionInput):
+    revision, state = _operations(payload.revision)
+    report = next((item for item in state["field_reports"] if item["id"] == request_id and item["support_requested"]), None)
+    if report is None:
+        raise HTTPException(404, "طلب الإمداد مش موجود.")
+    if report.get("support_response"):
+        raise HTTPException(409, "الطلب اتراجع بالفعل.")
+    result = state["result"]
+    unit_label = None
+    if payload.decision == "approve":
+        plan = next((item for item in result["plan"] if item["incident_id"] == report["incident_id"]), None)
+        incident = next((item for item in state["incidents"] if item["id"] == report["incident_id"]), None)
+        unit = next((item for item in state["units"] if item["id"] == payload.unit_id), None)
+        occupied = {item["unit_id"] for item_plan in result["plan"] for item in item_plan["assignments"]}
+        if state["decision"] == DECISION_REJECTED or not plan or not incident or plan["status"] == "Needs review":
+            raise HTTPException(422, "راجع البلاغ وخطته قبل إضافة الإمداد.")
+        if not unit or unit["status"] != "Available" or unit["id"] in occupied:
+            raise HTTPException(422, "اختار وحدة متاحة ومش مخصصة لبلاغ تاني.")
+        distance = round(haversine_km(incident, unit), 1)
+        plan["assignments"].append({
+            "unit_id": unit["id"], "kind": unit["kind"], "distance_km": distance,
+            "eta_minutes_estimate": max(3, round(distance * 3)),
+            "reason": "إمداد اعتمده المشرف", "support_request_id": request_id,
+        })
+        if unit["kind"] in plan["missing"]:
+            plan["missing"].remove(unit["kind"])
+        trace, audit = SupervisorAgent().run(result["plan"], state["incidents"], state["units"], state["hospitals"])
+        if not audit["passed"]:
+            raise HTTPException(409, "التخصيص محتاج مراجعة بسبب تعارض في الخطة.")
+        result["audit"] = audit
+        result["traces"][-1] = trace.dict()
+        state["plan_revision"] += 1
+        unit_label = unit["label"]
+    elif payload.unit_id:
+        raise HTTPException(422, "قرار الرفض ما بيخصصش وحدة.")
+    report["support_response"] = {
+        "decision": payload.decision, "unit_id": payload.unit_id, "unit_label": unit_label,
+        "note": payload.note, "time": datetime.now(CAIRO_TIME).strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    event = "اعتماد إمداد" if payload.decision == "approve" else "رفض طلب إمداد"
+    _log(state, f"{event} · {report['incident_id']} · {report['unit_id']} · {payload.note}", "Support decision")
     return _operation_snapshot(save_operations(revision, state), state)
 
 
@@ -395,6 +484,8 @@ def replace_assignment(payload: AssignmentInput):
     result = state["result"]
     plan = next((item for item in result["plan"] if item["incident_id"] == payload.incident_id), None)
     assignment = next((item for item in plan["assignments"] if item["unit_id"] == payload.unit_id), None) if plan else None
+    if assignment and assignment.get("support_request_id"):
+        raise HTTPException(422, "الوحدة دي إمداد مؤكد للبلاغ.")
     units = {unit["id"]: unit for unit in state["units"]}
     replacement = units.get(payload.replacement_id)
     assigned_ids = {item["unit_id"] for item_plan in result["plan"] for item in item_plan["assignments"]}

@@ -217,3 +217,61 @@ class WebApiTests(unittest.TestCase):
         feedback["incident_id"] = plan["incident_id"]
         self.assertEqual(self.client.post(f"{resource}/feedback", json=feedback).status_code, 409)
         self.assertEqual(self.client.get("/api/operations").json()["field_reports"], [])
+
+    def test_registration_key_replays_receipt_without_overwriting_other_reports(self):
+        payload = {"report": "حريق في المعادي", "revision": 0, "idempotency_key": "test-request-key-001"}
+        saved = self.client.post("/api/reports", json=payload)
+        self.assertEqual(saved.status_code, 201)
+        self.assertEqual(saved.json()["saved_incident_id"], "INC-004")
+        another = self.client.post("/api/reports", json={**payload, "idempotency_key": "test-request-key-002"})
+        self.assertEqual(another.status_code, 201)
+        replay = self.client.post("/api/reports", json=payload)
+        self.assertEqual(replay.status_code, 200)
+        self.assertEqual(replay.json()["saved_incident_id"], "INC-004")
+        self.assertEqual(replay.json()["revision"], 2)
+        self.assertEqual(len(replay.json()["incidents"]), 5)
+        self.assertEqual(self.client.post("/api/reports", json={**payload, "report": "حادث في الدقي"}).status_code, 409)
+
+    def test_support_decision_reaches_crew_and_retains_reinforcement_after_replan(self):
+        operations = self.client.get("/api/operations").json()
+        plan = next(item for item in operations["plan"] if item["assignments"])
+        requester = plan["assignments"][0]["unit_id"]
+        assigned = {unit["unit_id"] for item in operations["plan"] for unit in item["assignments"]}
+        support = next(unit["id"] for unit in operations["units"] if unit["id"] not in assigned and unit["kind"] == "Ambulance")
+        sent = self.client.post(f"/api/units/{requester}/feedback", json={
+            "incident_id": plan["incident_id"], "status": "on_scene",
+            "support_requested": True, "support_note": "إسعاف إضافي", "revision": 0,
+        })
+        self.assertEqual(sent.status_code, 201)
+        request_id = sent.json()["field_reports"][0]["id"]
+        route = f"/api/support/{request_id}/decision"
+        approval = {"decision": "approve", "note": "اتأكد الاحتياج", "unit_id": requester, "revision": 1}
+        self.assertEqual(self.client.post(route, json=approval).status_code, 422)
+        approval["unit_id"] = support
+        result = self.client.post(route, json=approval)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(self.client.post(route, json={**approval, "revision": 2}).status_code, 409)
+        crew = self.client.get(f"/api/units/{requester}").json()
+        self.assertEqual(crew["field_reports"][0]["support_response"]["unit_id"], support)
+        self.assertEqual(crew["field_reports"][0]["support_response"]["note"], "اتأكد الاحتياج")
+        replanned = self.client.post("/api/reports", json={"report": "حريق في المعادي", "revision": 2}).json()
+        target_plan = next(item for item in replanned["plan"] if item["incident_id"] == plan["incident_id"])
+        self.assertTrue(any(item.get("support_request_id") == request_id and item["unit_id"] == support
+                            for item in target_plan["assignments"]))
+        self.assertTrue(replanned["audit"]["passed"])
+
+    def test_reject_support_records_reason_without_allocating(self):
+        operations = self.client.get("/api/operations").json()
+        plan = next(item for item in operations["plan"] if item["assignments"])
+        requester = plan["assignments"][0]["unit_id"]
+        sent = self.client.post(f"/api/units/{requester}/feedback", json={
+            "incident_id": plan["incident_id"], "status": "on_scene",
+            "support_requested": True, "support_note": "إسعاف إضافي", "revision": 0,
+        }).json()
+        request_id = sent["field_reports"][0]["id"]
+        response = self.client.post(f"/api/support/{request_id}/decision", json={
+            "decision": "reject", "note": "الوحدات الموجودة كافية", "revision": 1,
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["plan"], operations["plan"])
+        self.assertEqual(response.json()["field_reports"][0]["support_response"]["decision"], "reject")

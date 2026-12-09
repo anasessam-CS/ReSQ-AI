@@ -1,0 +1,16 @@
+{
+  "environment": "one Uvicorn process, localhost TCP, fresh temporary SQLite, Gemini disabled for registration",
+  "concurrent_requests": 20,
+  "initial_demo_reports": 3,
+  "status_counts": {
+    "201": 20
+  },
+  "new_unique_reports": 20,
+  "successful_replays": 20,
+  "duplicate_unit_assignments": 0,
+  "resource_shortages": 0,
+  "wall_ms": 1412.3,
+  "p50_ms": 423.8,
+  "p95_ms": 1295.4,
+  "max_ms": 1407.3
+}
