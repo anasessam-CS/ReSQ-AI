@@ -10,6 +10,7 @@ from gemini_key_store import read_saved_key, remove_saved_key, save_key
 from resq_engine import *
 
 load_dotenv()
+LEGACY_MAP_PIN_LABEL = "نقطة مختارة من Google Maps"
 st.set_page_config(page_title="ResQ AI | غرفة عمليات القاهرة", page_icon="🚨", layout="wide", initial_sidebar_state="collapsed")
 
 st.markdown(r"""

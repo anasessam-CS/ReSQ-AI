@@ -8,7 +8,6 @@ APP_VERSION = "2.1.0"
 CAIRO_CENTER = (30.0444, 31.2357)
 CAIRO_MAP_BOUNDS = ((29.70, 31.00), (30.30, 31.60))
 MAP_PIN_LABEL = "موقع محدد على الخريطة"
-LEGACY_MAP_PIN_LABEL = "نقطة مختارة من Google Maps"
 PRIORITY_ORDER = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3}
 PRIORITY_AR = {"Critical": "حرجة", "High": "عالية", "Medium": "متوسطة", "Low": "منخفضة"}
 TYPE_AR = {"Fire":"حريق", "Road Accident":"حادث طريق", "Water Rescue":"إنقاذ مائي", "Medical Emergency":"حالة طبية", "Unclassified":"يحتاج تصنيف"}
