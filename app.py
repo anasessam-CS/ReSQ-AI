@@ -5,6 +5,7 @@ from html import escape
 import folium
 from streamlit_folium import st_folium
 from dotenv import load_dotenv
+from gemini_key_store import read_saved_key, remove_saved_key, save_key
 from resq_engine import *
 
 load_dotenv()
@@ -74,10 +75,30 @@ if "incidents" not in st.session_state:
     st.session_state.next_id = 4
     st.session_state.decision = "بانتظار المشرف"
     st.session_state.logs = []
-    st.session_state.api_key = os.getenv("GOOGLE_API_KEY", "")
+
+if st.session_state.pop("clear_gemini_input", False):
+    st.session_state.api_key = ""
+
+configured_key = os.getenv("GOOGLE_API_KEY", "").strip()
+allow_key_save = (
+    st.get_option("server.address") in {"localhost", "127.0.0.1", "::1"}
+    or os.getenv("RESQ_ALLOW_KEY_SAVE") == "1"
+)
+saved_key = ""
+key_storage_error = False
+if allow_key_save and not configured_key:
+    try:
+        saved_key = read_saved_key()
+    except (OSError, UnicodeError):
+        key_storage_error = True
+
+
+def active_gemini_key():
+    return configured_key or saved_key or st.session_state.get("api_key", "").strip()
+
 
 def run_pipeline(use_api=True, cases=None):
-    key = st.session_state.api_key.strip() if use_api else ""
+    key = active_gemini_key() if use_api else ""
     with st.spinner("الوكلاء بيحللوا البلاغات وبيبنوا خطة الاستجابة..."):
         result = ResQOrchestrator().run(st.session_state.incidents if cases is None else cases, st.session_state.units, st.session_state.hospitals, key)
     st.session_state.plan_revision = st.session_state.get("plan_revision", 0) + 1
@@ -112,7 +133,7 @@ def save_report(draft, location, kind, counts):
 
 def analyze_draft(draft):
     with st.spinner("بنستخرج تفاصيل البلاغ…"):
-        _, draft["gemini_error"] = extract_reports([draft], st.session_state.api_key.strip())
+        _, draft["gemini_error"] = extract_reports([draft], active_gemini_key())
         draft["score"], draft["priority"], draft["risk_reasons"] = risk_score(draft)
     return draft
 
@@ -132,7 +153,50 @@ with st.sidebar:
     st.markdown("# 🚨 ResQ AI")
     st.caption("غرفة دعم قرار الطوارئ · القاهرة · محاكاة")
     st.markdown("### مفتاح Gemini API")
-    st.text_input("Google AI Studio API Key", type="password", key="api_key", placeholder="الصق المفتاح هنا")
+    key_notice = st.session_state.pop("gemini_key_notice", "")
+    if key_notice:
+        st.success(key_notice)
+    if configured_key:
+        st.caption("Gemini هيستخدم المفتاح المُعدّ للبرنامج تلقائيًا.")
+    elif allow_key_save:
+        if key_storage_error:
+            st.warning("تعذرت قراءة المفتاح المحفوظ. تقدر تدخل المفتاح وتحفظه من جديد.")
+        if saved_key and not key_notice:
+            st.success("المفتاح محفوظ. Gemini هيستخدمه تلقائيًا.")
+        with st.form("gemini_key_form"):
+            entered_key = st.text_input(
+                "Google AI Studio API Key", type="password", key="api_key", max_chars=256,
+                placeholder="الصق مفتاح جديد" if saved_key else "الصق المفتاح هنا",
+            )
+            save_clicked = st.form_submit_button(
+                "حدّث مفتاح Gemini" if saved_key else "احفظ مفتاح Gemini",
+                use_container_width=True,
+            )
+        if save_clicked:
+            try:
+                save_key(entered_key)
+            except ValueError:
+                st.error("الصق مفتاح API صالح من غير مسافات.")
+            except OSError:
+                st.error("تعذّر حفظ المفتاح. راجع صلاحيات مجلد البرنامج.")
+            else:
+                st.session_state.clear_gemini_input = True
+                st.session_state.gemini_key_notice = "تم حفظ المفتاح. Gemini هيستخدمه تلقائيًا."
+                st.rerun()
+        if saved_key and st.button("امسح المفتاح المحفوظ", use_container_width=True):
+            try:
+                remove_saved_key()
+            except OSError:
+                st.error("تعذّر مسح المفتاح. راجع صلاحيات مجلد البرنامج.")
+            else:
+                st.session_state.clear_gemini_input = True
+                st.session_state.gemini_key_notice = "تم مسح المفتاح المحفوظ."
+                st.rerun()
+    else:
+        st.text_input(
+            "Google AI Studio API Key", type="password", key="api_key", max_chars=256,
+            placeholder="الصق المفتاح للجلسة الحالية",
+        )
     st.caption("اختياري. عند تفعيله يُرسل نص البلاغ إلى Gemini لاستخراج التفاصيل.")
     st.markdown("[إدارة مفتاح Gemini](https://aistudio.google.com/app/apikey)")
     if st.button("تشغيل الوكلاء على كل البلاغات", type="primary", use_container_width=True):
