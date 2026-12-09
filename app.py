@@ -4,7 +4,10 @@ import streamlit as st
 from html import escape
 import folium
 from streamlit_folium import st_folium
-from google_maps import google_maps_directions, google_maps_embed, google_maps_location
+from google_maps import (
+    GOOGLE_MAPS_URL, google_maps_directions, google_maps_embed, google_maps_location,
+    google_maps_shared_coordinates,
+)
 from dotenv import load_dotenv
 from gemini_key_store import read_saved_key, remove_saved_key, save_key
 from resq_engine import *
@@ -108,12 +111,21 @@ def run_pipeline(use_api=True, cases=None):
     st.session_state.decision = "بانتظار المشرف"
     st.session_state.logs.append({"time":datetime.now().strftime("%H:%M:%S"),"event":"تشغيل دورة الوكلاء الخمسة","mode":result["model_mode"]})
 
-def save_report(draft, location, kind, counts):
-    location = location.strip() or "غير محدد — مطلوب تأكيد"
+def parse_report_map_pin(link):
+    if not link.strip():
+        return None
+    pin = google_maps_shared_coordinates(link)
+    if not map_pin_in_cairo(pin):
+        raise ValueError("النقطة خارج نطاق محاكاة القاهرة. اختار نقطة داخل المنطقة اللي بتغطيها الخريطة.")
+    return pin
+
+
+def save_report(draft, location, kind, counts, map_pin=None):
+    location = location.strip() or (MAP_PIN_LABEL if map_pin else "غير محدد — مطلوب تأكيد")
     reviewed = {
         "type": kind,
         "location": location,
-        "location_confirmed": bool(resolve_cairo_location(location)[0] is not None),
+        "location_confirmed": resolve_incident_location(location, map_pin)[0] is not None,
         **counts,
         "deaths": counts["deaths"] if counts["deaths"] is not None else 0,
         "deaths_unconfirmed": counts["deaths"] is None,
@@ -121,7 +133,7 @@ def save_report(draft, location, kind, counts):
         "uncertainties": ["عدد الوفيات محتاج تأكيد."] if counts["deaths"] is None else [],
     }
     editing = draft.get("editing", False)
-    incident = make_incident(draft["id"], draft["report"], location)
+    incident = make_incident(draft["id"], draft["report"], location, map_pin)
     incident["reviewed_intake"] = reviewed
     cases = [case for case in st.session_state.incidents if case["id"] != draft["id"]]
     run_pipeline(use_api=False, cases=[*cases, incident])
@@ -205,7 +217,7 @@ with st.sidebar:
     if st.button("إعادة سيناريو العرض من البداية", use_container_width=True):
         st.session_state.incidents=demo_incidents(); st.session_state.units=copy.deepcopy(INITIAL_UNITS)
         st.session_state.hospitals=copy.deepcopy(INITIAL_HOSPITALS); st.session_state.next_id=4
-        for key in ("draft", "receipt", "report_text", "report_location"):
+        for key in ("draft", "receipt", "report_text", "report_location", "report_maps_link"):
             st.session_state.pop(key, None)
         st.session_state.logs=[]; st.session_state.decision="بانتظار المشرف"
         run_pipeline(use_api=True); st.rerun()
@@ -250,27 +262,42 @@ tabs = st.tabs(["بلاغ جديد", "الخريطة والأولويات", "ا�
 if st.session_state.pop("clear_report_inputs", False):
     st.session_state.pop("report_text", None)
     st.session_state.pop("report_location", None)
+    st.session_state.pop("report_maps_link", None)
 
 with tabs[0]:
     entry, review = st.columns([1, 1], gap="large")
     with entry:
         st.subheader("استقبال بلاغ")
+        st.link_button("اختار موقع على Google Maps", GOOGLE_MAPS_URL)
+        st.caption("حط دبوس على مكان الحادث، اختار مشاركة، والصق الرابط في البلاغ.")
         with st.form("report_form"):
             report = st.text_area(
                 "احكي إيه اللي حصل", key="report_text", height=160, max_chars=2000,
                 placeholder="الحقونا، في حريقة في مخزن بمدينة نصر وفيه تلاتة محاصرين واتنين اتعوروا.",
             )
-            location = st.text_input("الموقع، لو تعرفه", key="report_location", max_chars=120,
+            maps_link = st.text_input(
+                "رابط الموقع من Google Maps", key="report_maps_link", max_chars=2048,
+                placeholder="https://maps.app.goo.gl/…",
+            )
+            location = st.text_input("وصف الموقع (اختياري)", key="report_location", max_chars=120,
                                      placeholder="المنطقة أو أقرب علامة مميزة")
             submit = st.form_submit_button("حلّل البلاغ", type="primary", use_container_width=True)
         if submit:
             if not report.strip():
                 st.error("اكتب تفاصيل البلاغ الأول.")
             else:
-                draft = make_incident(f"INC-{st.session_state.next_id:03d}", report.strip(), location.strip())
                 st.session_state.pop("receipt", None)
-                st.session_state.draft = analyze_draft(draft)
-                st.session_state.draft_revision = st.session_state.get("draft_revision", 0) + 1
+                st.session_state.pop("draft", None)
+                try:
+                    map_pin = parse_report_map_pin(maps_link)
+                except ValueError as exc:
+                    st.error(str(exc))
+                else:
+                    draft = make_incident(
+                        f"INC-{st.session_state.next_id:03d}", report.strip(), location.strip(), map_pin,
+                    )
+                    st.session_state.draft = analyze_draft(draft)
+                    st.session_state.draft_revision = st.session_state.get("draft_revision", 0) + 1
     with review:
         draft = st.session_state.get("draft")
         receipt = st.session_state.get("receipt")
@@ -281,8 +308,10 @@ with tabs[0]:
                 st.warning(f"{draft['gemini_error']} تم استخدام التحليل المحلي.")
             st.text(draft["report"])
             st.write(f"التقييم الأولي **{PRIORITY_AR[draft['priority']]} · {draft['score']}/100**")
-            if draft["lat"] is None:
-                st.warning("تقدر تسجّل البلاغ، وهيستنى تحديد منطقة معروفة قبل اقتراح موارد.")
+            if draft.get("map_pin"):
+                st.link_button("راجع النقطة في Google Maps", google_maps_location(draft))
+            elif draft["lat"] is None:
+                st.warning("تقدر تسجّل البلاغ، وهيستنى تحديد موقع قبل اقتراح موارد.")
             with st.expander("ملاحظات التحليل", expanded=bool(draft["uncertainties"])):
                 st.caption(draft["geo_note"])
                 for message in draft["uncertainties"]:
@@ -293,8 +322,16 @@ with tabs[0]:
             with st.form(f"review_{st.session_state.draft_revision}"):
                 kinds = list(TYPE_AR)
                 kind = st.selectbox("نوع الحادث", kinds, index=kinds.index(draft["type"]), format_func=TYPE_AR.get)
-                detected = "" if draft["location"].startswith("غير محدد") else draft["location"]
-                verified_location = st.text_input("الموقع المستخرج أو المصحّح", value=detected, max_chars=120)
+                detected = draft["location"]
+                if detected.startswith("غير محدد") or detected == MAP_PIN_LABEL:
+                    detected = ""
+                verified_location = st.text_input("وصف الموقع للمراجعة", value=detected, max_chars=120)
+                verified_maps_link = st.text_input(
+                    "رابط Google Maps للمراجعة",
+                    value=google_maps_location(draft) if draft.get("map_pin") else "",
+                    max_chars=2048,
+                    help="استبدل الرابط لتغيير النقطة. امسح الرابط لاستخدام وصف الموقع.",
+                )
                 dimensions = st.columns(3)
                 counts = {
                     key: column.number_input(
@@ -306,8 +343,13 @@ with tabs[0]:
                 }
                 save = st.form_submit_button("سجّل البلاغ وحدّث الخطة", type="primary", use_container_width=True)
             if save:
-                save_report(draft, verified_location, kind, counts)
-                st.rerun()
+                try:
+                    map_pin = parse_report_map_pin(verified_maps_link)
+                except ValueError as exc:
+                    st.error(str(exc))
+                else:
+                    save_report(draft, verified_location, kind, counts, map_pin)
+                    st.rerun()
         elif receipt:
             saved = next(case for case in incidents if case["id"] == receipt)
             st.success(f"تم تسجيل {receipt} وتحديث خطة المحاكاة.")
@@ -337,8 +379,10 @@ with tabs[0]:
                 st.session_state.draft_revision = st.session_state.get("draft_revision", 0) + 1
                 st.rerun()
             if reanalyze.button("إعادة تحليل نص البلاغ", key=f"reanalyze_case_{inc['id']}"):
-                location = inc["location"] if not inc["location"].startswith("غير محدد") else ""
-                draft = make_incident(inc["id"], inc["report"], location)
+                location = inc["location"]
+                if location.startswith("غير محدد") or location == MAP_PIN_LABEL:
+                    location = ""
+                draft = make_incident(inc["id"], inc["report"], location, inc.get("map_pin"))
                 st.session_state.draft = {**analyze_draft(draft), "editing": True}
                 st.session_state.draft_revision = st.session_state.get("draft_revision", 0) + 1
                 st.rerun()
@@ -391,7 +435,7 @@ with tabs[1]:
                 folium.CircleMarker([u["lat"],u["lon"]],radius=7,color=col,fill=True,fill_color=col,fill_opacity=.9,tooltip=f"{u['id']} · {UNIT_AR[u['kind']]} · {'متاحة' if u['id'] not in assigned else 'ضمن الخطة المقترحة'}").add_to(fmap)
             for h in st.session_state.hospitals:
                 folium.Marker([h["lat"],h["lon"]],tooltip=f"{h['name']} · سعة افتراضية {h['beds_available']} سرير",icon=folium.Icon(color="cadetblue",icon="plus-sign",prefix="glyphicon")).add_to(fmap)
-            fmap.fit_bounds([[29.70,31.00],[30.30,31.60]])
+            fmap.fit_bounds(CAIRO_MAP_BOUNDS)
             st_folium(fmap,use_container_width=True,height=520,returned_objects=[])
         if provider == "Google Maps":
             st.caption("الخريطة بتعرض المنطقة المحيطة بالموقع المختار. خريطة OpenStreetMap بتعرض البلاغات والوحدات كلها.")

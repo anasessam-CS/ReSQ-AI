@@ -6,6 +6,8 @@ from typing import Any, TypedDict
 
 APP_VERSION = "2.1.0"
 CAIRO_CENTER = (30.0444, 31.2357)
+CAIRO_MAP_BOUNDS = ((29.70, 31.00), (30.30, 31.60))
+MAP_PIN_LABEL = "نقطة مختارة من Google Maps"
 PRIORITY_ORDER = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3}
 PRIORITY_AR = {"Critical": "حرجة", "High": "عالية", "Medium": "متوسطة", "Low": "منخفضة"}
 TYPE_AR = {"Fire":"حريق", "Road Accident":"حادث طريق", "Water Rescue":"إنقاذ مائي", "Medical Emergency":"حالة طبية", "Unclassified":"يحتاج تصنيف"}
@@ -142,10 +144,11 @@ def classify_type(report: str) -> str:
     return "Unclassified"
 
 
-def local_intake(report: str, confirmed_location: str = "") -> dict:
+def local_intake(report: str, confirmed_location: str = "", map_pin=None) -> dict:
     text = norm(report)
     kind = classify_type(report)
-    location = confirmed_location.strip() or extract_location(report)
+    pinned = map_pin_in_cairo(map_pin)
+    location = confirmed_location.strip() or (MAP_PIN_LABEL if pinned else extract_location(report))
     counts = {key: _count_for_terms(text, terms) for key, terms in COUNT_FIELDS.items()}
     deaths, deaths_explicit = counts["deaths"]
     deaths_unconfirmed = not deaths_explicit and (bool(deaths) or bool(re.search(_phrase(DEATH_TERMS), text)))
@@ -165,7 +168,7 @@ def local_intake(report: str, confirmed_location: str = "") -> dict:
                 uncertainties.append(message + (" تم تقدير شخص واحد." if count else ""))
     return {"type": kind, "location": location or "غير محدد — مطلوب تأكيد",
             "deaths_unconfirmed": deaths_unconfirmed,
-            **{key: value[0] for key, value in counts.items()}, "location_confirmed": bool(confirmed_location.strip()),
+            **{key: value[0] for key, value in counts.items()}, "location_confirmed": pinned or bool(confirmed_location.strip()),
             "extraction_method": "تحليل محلي", "uncertainties": uncertainties}
 
 
@@ -313,6 +316,20 @@ def resolve_cairo_location(location: str) -> tuple[float | None, float | None, s
     return None, None, "الموقع خارج قائمة المناطق المعروفة أو يحتاج تحديدًا"
 
 
+def map_pin_in_cairo(pin) -> bool:
+    if not isinstance(pin, (tuple, list)) or len(pin) != 2:
+        return False
+    lat, lon = pin
+    (south, west), (north, east) = CAIRO_MAP_BOUNDS
+    return type(lat) in (float, int) and type(lon) in (float, int) and south <= lat <= north and west <= lon <= east
+
+
+def resolve_incident_location(location: str, map_pin=None) -> tuple[float | None, float | None, str]:
+    if map_pin_in_cairo(map_pin):
+        return (*map_pin, MAP_PIN_LABEL)
+    return resolve_cairo_location(location)
+
+
 def haversine_km(a:dict,b:dict)->float:
     r=6371; p1,p2=math.radians(a["lat"]),math.radians(b["lat"])
     dp=math.radians(b["lat"]-a["lat"]); dl=math.radians(b["lon"]-a["lon"])
@@ -372,7 +389,7 @@ def extract_reports(incidents, api_key=""):
         if "reviewed_intake" in inc:
             inc.update(inc["reviewed_intake"])
         else:
-            local = local_intake(inc["report"], inc.get("confirmed_location", ""))
+            local = local_intake(inc["report"], inc.get("confirmed_location", ""), inc.get("map_pin"))
             inc.update(local)
             ai = parsed.get(inc["id"], {})
             if ai:
@@ -400,7 +417,7 @@ def extract_reports(incidents, api_key=""):
                 inc["extraction_method"] = "Gemini + تحقق محلي"
             elif error:
                 inc["uncertainties"] = [*local["uncertainties"], error]
-        inc["lat"], inc["lon"], inc["geo_note"] = resolve_cairo_location(inc["location"])
+        inc["lat"], inc["lon"], inc["geo_note"] = resolve_incident_location(inc["location"], inc.get("map_pin"))
     return bool(parsed), error
 
 
@@ -556,5 +573,8 @@ def demo_incidents():
         make_incident("INC-002","حادثة تصادم على طريق صلاح سالم، فيه 2 مصابين ومحتاجين إسعاف"),
         make_incident("INC-003","حادثة بسيطة في ميدان التحرير، مفيش إصابات"),
     ]
-def make_incident(iid,report,confirmed_location=""):
-    return {"id":iid,"report":report,"confirmed_location":confirmed_location,"source":"بلاغ مشغل"}
+def make_incident(iid, report, confirmed_location="", map_pin=None):
+    incident = {"id": iid, "report": report, "confirmed_location": confirmed_location, "source": "بلاغ مشغل"}
+    if map_pin_in_cairo(map_pin):
+        incident["map_pin"] = map_pin
+    return incident
