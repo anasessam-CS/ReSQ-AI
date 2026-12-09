@@ -275,3 +275,15 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["plan"], operations["plan"])
         self.assertEqual(response.json()["field_reports"][0]["support_response"]["decision"], "reject")
+
+    def test_agent_workflow_shows_five_run_steps_and_human_handoff(self):
+        result = self.client.get("/api/operations").json()
+        workflow = result["workflow"]
+        self.assertEqual([step["id"] for step in workflow["steps"]], [
+            "intake", "risk", "resource", "planner", "supervisor",
+        ])
+        self.assertTrue(all(step["input"] and step["output"] and step["summary"] for step in workflow["steps"]))
+        self.assertTrue(all(step["duration_ms"] >= 0 for step in workflow["steps"]))
+        self.assertTrue(all("details" not in step for step in workflow["steps"]))
+        self.assertEqual(workflow["handoffs"][-1]["to"], "Human Supervisor")
+        self.assertFalse(self.store.exists())

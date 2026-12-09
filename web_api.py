@@ -235,10 +235,20 @@ def _prepare_operations(revision, state):
 
 
 def _operation_snapshot(revision, state):
+    result = state["result"]
+    trace_fields = ("id", "name", "name_ar", "status", "input", "output", "summary", "duration_ms")
     return {
         **{key: state[key] for key in ("incidents", "units", "hospitals", "logs", "decision", "field_reports")},
         "plan": state["result"]["plan"],
-        "audit": state["result"]["audit"],
+        "audit": result["audit"],
+        "workflow": {
+            "mode": result.get("workflow_mode"),
+            "duration_ms": result.get("duration_ms"),
+            "model_mode": result.get("model_mode"),
+            "steps": [{field: trace[field] for field in trace_fields if field in trace}
+                      for trace in result.get("traces", [])],
+            "handoffs": result.get("messages", []),
+        },
         "revision": revision,
     }
 

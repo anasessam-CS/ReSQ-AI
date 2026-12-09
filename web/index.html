@@ -22,6 +22,7 @@
         <a class="nav-link active" href="#dashboard" data-nav="dashboard" aria-current="page"><i class="nav-icon icon-grid" aria-hidden="true"></i><span>غرفة العمليات</span></a>
         <a class="nav-link" href="#report" data-nav="report"><i class="nav-icon icon-plus" aria-hidden="true"></i><span>بلاغ جديد</span></a>
         <a class="nav-link" href="#resources" data-nav="resources"><i class="nav-icon icon-stack" aria-hidden="true"></i><span>خطة الموارد</span></a>
+        <a class="nav-link" href="#agents" data-nav="agents"><i class="nav-icon icon-flow" aria-hidden="true"></i><span>الوكلاء الخمسة</span></a>
         <a class="nav-link" href="#history" data-nav="history"><i class="nav-icon icon-log" aria-hidden="true"></i><span>سجل التشغيل</span></a>
       </nav>
       <div class="rail-footer"><span class="rail-dot" aria-hidden="true"></span><span>نسخة محاكاة</span></div>
@@ -223,6 +224,26 @@
           <div class="panel-heading"><h2>تاريخ تحديثات المورد</h2></div>
           <div id="unit-timeline" class="panel-body" aria-live="polite"></div>
         </section>
+      </section>
+
+      <section data-view="agents" class="view" hidden>
+        <header class="hero agents-hero">
+          <div class="hero-contours" aria-hidden="true"></div>
+          <div class="hero-content"><h1>الوكلاء الخمسة</h1><p>من فهم البلاغ لحد مراجعة خطة الاستجابة.</p></div>
+          <button class="button hero-button" type="button" data-refresh>حدّث النتائج</button>
+        </header>
+        <div id="agent-run" class="agent-run" aria-live="polite"></div>
+        <div class="agent-layout">
+          <section class="panel">
+            <div class="panel-heading"><div><h2>مراحل التشغيل</h2><p>افتح أي مرحلة عشان تشوف وظيفتها والبيانات اللي دخلت وخرجت.</p></div></div>
+            <ol id="agent-steps" class="agent-steps"></ol>
+          </section>
+          <section class="panel">
+            <div class="panel-heading"><div><h2>تسليم البيانات</h2><p>اللي اتنقل من كل وكيل للمرحلة اللي بعده.</p></div></div>
+            <ol id="agent-handoffs" class="agent-handoffs"></ol>
+            <p class="agent-human">المشرف هو اللي بيعتمد خطة المحاكاة بعد عرض نتيجة التدقيق.</p>
+          </section>
+        </div>
       </section>
 
       <section data-view="history" class="view" hidden>

@@ -209,10 +209,10 @@ function setView() {
     }
     if (unitId) refreshUnit();
   }
-  if (view === "resources" && previousView !== view && state.operations) {
+  if (["agents", "resources"].includes(view) && previousView !== view && state.operations) {
     refreshOperations().catch((error) => notify(error.message, true));
   }
-  const pageTitles = { dashboard: "غرفة العمليات", report: "بلاغ جديد", history: "سجل التشغيل", resources: "خطة الاستجابة", unit: "صفحة الوحدة" };
+  const pageTitles = { dashboard: "غرفة العمليات", report: "بلاغ جديد", history: "سجل التشغيل", agents: "الوكلاء الخمسة", resources: "خطة الاستجابة", unit: "صفحة الوحدة" };
   document.title = `${pageTitles[view]} | ResQ AI`;
 }
 
@@ -456,6 +456,7 @@ function acceptOperations(operations) {
   renderMap();
   renderResources();
   renderHistory();
+  renderAgents();
 }
 
 async function refreshOperations() {
@@ -1108,6 +1109,84 @@ async function pollUnit() {
   }
 }
 
+const AGENT_STEPS = [
+  { id: "intake", title: "فهم البلاغ", role: "يستخرج نوع الحادث والموقع والأعداد من النص المصري. عند توفر Gemini، يستخدمه مع تحقق محلي، ويحتفظ بتصحيحات المشرف." },
+  { id: "risk", title: "تقييم الخطورة", role: "يطبق قواعد الخطورة على بيانات البلاغ. بيطلع درجة وأولوية وأسباب قابلة للمراجعة." },
+  { id: "resource", title: "فحص الموارد", role: "يحصر الوحدات المتاحة وأنواعها وسعة المستشفيات قبل التخطيط." },
+  { id: "planner", title: "تخطيط الاستجابة", role: "يقترح وحدات حسب احتياجات البلاغ والأولوية والمسافة والسعة، ويحترم الإمدادات المعتمدة." },
+  { id: "supervisor", title: "تدقيق الخطة", role: "يفحص التخصيصات ويكشف الحجز المزدوج والوحدات غير المتاحة والعجز قبل قرار المشرف." },
+];
+const AGENT_NAMES = {
+  Intake: "فهم البلاغ", Risk: "تقييم الخطورة", Resource: "فحص الموارد",
+  Planning: "تخطيط الاستجابة", Supervisor: "تدقيق الخطة", "Human Supervisor": "المشرف البشري",
+};
+const TRACE_STATUS = {
+  Completed: "اكتمل", Passed: "اجتاز التدقيق", "Replan required": "مراجعة مطلوبة",
+};
+
+function renderAgents() {
+  const workflow = state.operations?.workflow;
+  const steps = $("#agent-steps");
+  const handoffs = $("#agent-handoffs");
+  const run = $("#agent-run");
+  if (!steps || !handoffs || !run) return;
+  const current = new Map((workflow?.steps || []).map((step) => [step.id, step]));
+  const seen = new Set(Array.from(steps.querySelectorAll("details[open]"), (item) => item.dataset.step));
+  const firstRender = !steps.children.length;
+  const mode = workflow?.mode?.startsWith("LangGraph") ? "LangGraph" : workflow?.mode ? "تشغيل متسلسل" : "قيد التحميل";
+  const sources = {
+    Gemini: "Gemini مع تحقق محلي",
+    "Local parser": "محلي أو بيانات راجعها المشرف",
+    "Local fallback": "محلّي بعد تعذّر Gemini",
+  };
+  const metrics = [
+    ["تنفيذ المراحل", `${number(current.size)} / ${number(AGENT_STEPS.length)}`],
+    ["محرك سير العمل", mode],
+    ["فهم البلاغات في التشغيل", sources[workflow?.model_mode] || "—"],
+    ["زمن آخر دورة", Number.isFinite(workflow?.duration_ms) ? `${number(workflow.duration_ms)} ملّي ثانية` : "—"],
+  ];
+  run.replaceChildren(...metrics.map(([label, value]) => {
+    const item = node("div", "agent-stat");
+    item.append(node("span", "", label), node("strong", "", value));
+    return item;
+  }));
+  steps.replaceChildren(...AGENT_STEPS.map(({ id, title, role }, index) => {
+    const trace = current.get(id);
+    const item = node("li", "agent-step");
+    const details = node("details");
+    details.dataset.step = id;
+    details.open = seen.has(id) || (firstRender && index === 0);
+    const header = node("summary", "agent-step-heading");
+    const heading = node("span", "agent-step-title", title);
+    const meta = node("span", "agent-step-meta");
+    const status = node("span", `badge ${trace?.status === "Replan required" ? "high" : "low"}`,
+      TRACE_STATUS[trace?.status] || "في انتظار البيانات");
+    meta.append(status);
+    if (Number.isFinite(trace?.duration_ms)) meta.append(node("span", "", `${number(trace.duration_ms)} ملّي ثانية`));
+    header.append(node("span", "agent-step-index", number(index + 1)), heading, meta);
+    const body = node("div", "agent-step-body");
+    body.append(node("p", "", role));
+    if (trace) {
+      const io = node("dl", "agent-io");
+      for (const [label, value] of [["المدخل", trace.input], ["المخرج", trace.output]]) {
+        const field = node("div");
+        field.append(node("dt", "", label), node("dd", "", value || "—"));
+        io.append(field);
+      }
+      body.append(io, node("p", "agent-result", trace.summary || "—"));
+    }
+    details.append(header, body);
+    item.append(details);
+    return item;
+  }));
+  const transfers = (workflow?.handoffs || []).map(({ from, to, message }) => {
+    const item = node("li");
+    item.append(node("strong", "", `${AGENT_NAMES[from] || from} ← ${AGENT_NAMES[to] || to}`), node("p", "", message));
+    return item;
+  });
+  handoffs.replaceChildren(...(transfers.length ? transfers : [node("li", "empty-state", "سجل التسليم بيظهر بعد تشغيل الوكلاء.")]));
+}
+
 function renderHistory() {
   const container = $("#history-list");
   if (!container) return;
@@ -1200,6 +1279,7 @@ function wireInteractions() {
   updateReportCount();
   setView();
   renderIncidentList();
+  renderAgents();
   refreshOperations().catch((error) => {
     $("#incident-list")?.replaceChildren(empty(error.message));
     notify(error.message, true);
