@@ -4,6 +4,7 @@ import streamlit as st
 from html import escape
 import folium
 from streamlit_folium import st_folium
+from google_maps import google_maps_directions, google_maps_embed, google_maps_location
 from dotenv import load_dotenv
 from gemini_key_store import read_saved_key, remove_saved_key, save_key
 from resq_engine import *
@@ -224,12 +225,14 @@ for inc in incidents:
     inc.setdefault("location", inc.get("confirmed_location") or "غير محدد — مطلوب تأكيد")
     inc.setdefault("injured", 0); inc.setdefault("trapped", 0); inc.setdefault("deaths", 0)
     inc.setdefault("score", 0); inc.setdefault("priority", "Medium")
-    inc.setdefault("lat", CAIRO_CENTER[0]); inc.setdefault("lon", CAIRO_CENTER[1])
+    inc.setdefault("lat", None); inc.setdefault("lon", None)
     inc.setdefault("risk_reasons", []); inc.setdefault("uncertainties", [])
     inc.setdefault("extraction_method", "لم يتم تحديد طريقة الفهم")
     inc.setdefault("geo_note", "الموقع يحتاج تأكيد المشرف")
 st.session_state.incidents = incidents
 plans=result["plan"]; audit=result["audit"]
+units_by_id = {unit["id"]: unit for unit in st.session_state.units}
+hospitals_by_id = {hospital["id"]: hospital for hospital in st.session_state.hospitals}
 
 # -------------------------- Header and KPIs --------------------------
 st.markdown(
@@ -310,6 +313,9 @@ with tabs[0]:
             st.success(f"تم تسجيل {receipt} وتحديث خطة المحاكاة.")
             st.subheader(TYPE_AR[saved["type"]])
             st.text(saved["location"])
+            maps_url = google_maps_location(saved)
+            if maps_url:
+                st.link_button("افتح موقع البلاغ في Google Maps", maps_url)
             st.write(f"الأولوية **{PRIORITY_AR[saved['priority']]} · {saved['score']}/100**")
             st.caption(f"مصابون {saved['injured']} · محاصرون {saved['trapped']} · وفيات {deaths_display(saved)}")
             if saved["lat"] is None or saved["type"] == "Unclassified":
@@ -342,27 +348,63 @@ with tabs[1]:
     left,right=st.columns([1.55,1],gap="large")
     with left:
         st.subheader("خريطة الحوادث والوحدات — القاهرة")
-        fmap=folium.Map(location=CAIRO_CENTER,zoom_start=11,tiles="OpenStreetMap",control_scale=True)
-        for inc in incidents:
-            if inc["lat"] is None or inc["lon"] is None:
-                continue
-            color={"Critical":"red","High":"orange","Medium":"blue","Low":"green"}.get(inc.get("priority"),"gray")
-            popup=f"<b>{inc['id']}</b><br>{TYPE_AR.get(inc.get('type'), 'بلاغ غير مصنف')}<br>{escape(inc['geo_note'])}<br>الخطورة: {inc.get('score',0)}/100<br>مصابون: {inc.get('injured',0)} · محاصرون: {inc.get('trapped',0)} · وفيات: {deaths_display(inc)}"
-            folium.Marker([inc.get("lat",CAIRO_CENTER[0]),inc.get("lon",CAIRO_CENTER[1])],popup=folium.Popup(popup,max_width=300),tooltip=f"{inc['id']} · {PRIORITY_AR[inc['priority']]}",icon=folium.Icon(color=color,icon="fire" if inc.get("type")=="Fire" else "warning-sign",prefix="glyphicon")).add_to(fmap)
-        assigned={a["unit_id"] for p in plans for a in p["assignments"]}
-        for u in st.session_state.units:
-            col="#15966a" if u["id"] not in assigned else "#8b9bad"
-            folium.CircleMarker([u["lat"],u["lon"]],radius=7,color=col,fill=True,fill_color=col,fill_opacity=.9,tooltip=f"{u['id']} · {UNIT_AR[u['kind']]} · {'متاحة' if u['id'] not in assigned else 'ضمن الخطة المقترحة'}").add_to(fmap)
-        for h in st.session_state.hospitals:
-            folium.Marker([h["lat"],h["lon"]],tooltip=f"{h['name']} · سعة افتراضية {h['beds_available']} سرير",icon=folium.Icon(color="cadetblue",icon="plus-sign",prefix="glyphicon")).add_to(fmap)
-        fmap.fit_bounds([[29.70,31.00],[30.30,31.60]])
-        st_folium(fmap,use_container_width=True,height=520,returned_objects=[])
-        st.caption("البلاغات ذات المواقع المعروفة بتظهر على الخريطة. مواقع الوحدات والمستشفيات وسعاتها بيانات محاكاة.")
+        maps_embed_key = os.getenv("GOOGLE_MAPS_EMBED_KEY", "").strip()
+        provider = "OpenStreetMap"
+        if maps_embed_key:
+            provider = st.radio("الخريطة", ("OpenStreetMap", "Google Maps"), horizontal=True)
+        if provider == "Google Maps":
+            located = {inc["id"]: inc for inc in incidents if google_maps_location(inc)}
+            selected_incident_id = st.selectbox(
+                "موقع العرض",
+                ["", *located],
+                format_func=lambda iid: f"{iid} · {located[iid]['location']}" if iid else "نظرة على القاهرة",
+            )
+            case_on_map = located.get(selected_incident_id)
+            center = case_on_map or {"lat": CAIRO_CENTER[0], "lon": CAIRO_CENTER[1]}
+            maps_embed_url = google_maps_embed(maps_embed_key, center, zoom=15 if case_on_map else 11)
+            if maps_embed_url:
+                embed_html = (
+                    f'<body style="margin:0"><iframe src="{escape(maps_embed_url)}" title="Google Maps" '
+                    'referrerpolicy="strict-origin-when-cross-origin" allowfullscreen '
+                    'style="display:block;width:100%;height:520px;border:0"></iframe></body>'
+                )
+                if hasattr(st, "iframe"):
+                    st.iframe(embed_html, height=520)
+                else:
+                    from streamlit.components.v1 import html as component_html
+                    component_html(embed_html, height=520)
+            if case_on_map:
+                st.link_button("افتح علامة البلاغ في Google Maps", google_maps_location(case_on_map))
+        else:
+            fmap=folium.Map(location=CAIRO_CENTER,zoom_start=11,tiles="OpenStreetMap",control_scale=True)
+            for inc in incidents:
+                maps_url = google_maps_location(inc)
+                if not maps_url:
+                    continue
+                color={"Critical":"red","High":"orange","Medium":"blue","Low":"green"}.get(inc.get("priority"),"gray")
+                popup=f"<b>{inc['id']}</b><br>{TYPE_AR.get(inc.get('type'), 'بلاغ غير مصنف')}<br>{escape(inc['geo_note'])}<br>الخطورة: {inc.get('score',0)}/100<br>مصابون: {inc.get('injured',0)} · محاصرون: {inc.get('trapped',0)} · وفيات: {deaths_display(inc)}"
+                popup += f'<br><a href="{escape(maps_url)}" target="_blank" rel="noopener noreferrer">افتح في Google Maps</a>'
+                folium.Marker([inc["lat"],inc["lon"]],popup=folium.Popup(popup,max_width=300),tooltip=f"{inc['id']} · {PRIORITY_AR[inc['priority']]}",icon=folium.Icon(color=color,icon="fire" if inc.get("type")=="Fire" else "warning-sign",prefix="glyphicon")).add_to(fmap)
+            assigned={a["unit_id"] for p in plans for a in p["assignments"]}
+            for u in st.session_state.units:
+                col="#15966a" if u["id"] not in assigned else "#8b9bad"
+                folium.CircleMarker([u["lat"],u["lon"]],radius=7,color=col,fill=True,fill_color=col,fill_opacity=.9,tooltip=f"{u['id']} · {UNIT_AR[u['kind']]} · {'متاحة' if u['id'] not in assigned else 'ضمن الخطة المقترحة'}").add_to(fmap)
+            for h in st.session_state.hospitals:
+                folium.Marker([h["lat"],h["lon"]],tooltip=f"{h['name']} · سعة افتراضية {h['beds_available']} سرير",icon=folium.Icon(color="cadetblue",icon="plus-sign",prefix="glyphicon")).add_to(fmap)
+            fmap.fit_bounds([[29.70,31.00],[30.30,31.60]])
+            st_folium(fmap,use_container_width=True,height=520,returned_objects=[])
+        if provider == "Google Maps":
+            st.caption("الخريطة بتعرض المنطقة المحيطة بالموقع المختار. خريطة OpenStreetMap بتعرض البلاغات والوحدات كلها.")
+        else:
+            st.caption("البلاغات ذات المواقع المعروفة بتظهر على الخريطة. مواقع الوحدات والمستشفيات وسعاتها بيانات محاكاة.")
     with right:
         st.subheader("ترتيب البلاغات حسب الخطورة")
         for inc in sorted(incidents,key=lambda x:(PRIORITY_ORDER[x["priority"]],-x["score"])):
             css={"Critical":"risk-critical","High":"risk-high","Medium":"risk-medium","Low":"risk-low"}[inc["priority"]]
             st.markdown(f'''<div class="panel"><b>{inc['id']} · {TYPE_AR.get(inc.get('type'), 'بلاغ غير مصنف')}</b><br><span class="subtle">{escape(inc['location'])}</span><br><span class="{css}">{PRIORITY_AR[inc['priority']]} · {inc['score']}/100</span><br>مصابون: {inc['injured']} · محاصرون: {inc['trapped']} · وفيات: {deaths_display(inc)}</div>''',unsafe_allow_html=True)
+            maps_url = google_maps_location(inc)
+            if maps_url:
+                st.link_button(f"Google Maps · {inc['id']}", maps_url)
         st.subheader("نقص الموارد")
         if audit["shortages"]:
             for shortage in audit["shortages"]: st.markdown(f'<div class="shortage"><b>{shortage["incident_id"]}</b><br>{shortage["message"]}</div>',unsafe_allow_html=True)
@@ -406,17 +448,25 @@ with tabs[2]:
 with tabs[3]:
     st.subheader("خطة الاستجابة المقترحة")
     st.info("الخطة توصية داخل محاكاة فقط. لا يتم إرسال أي مركبة أو إخطار أي جهة طوارئ.")
+    st.caption("الروابط بتفتح اتجاهات القيادة في Google Maps. المسافات وأوقات الوصول المعروضة في الخطة تقديرات المحاكاة.")
     for plan in plans:
         inc=next(x for x in incidents if x["id"]==plan["incident_id"])
         with st.expander(f"{plan['incident_id']} · {PRIORITY_AR[plan['priority']]} · {plan['score']}/100",expanded=True):
             st.write(f"**نوع البلاغ:** {TYPE_AR.get(inc.get('type'), 'بلاغ غير مصنف')}  |  **الموقع:** {inc['location']}")
             if plan["assignments"]:
                 for a in plan["assignments"]:
-                    st.write(f"• {UNIT_AR[a['kind']]} **{a['unit_id']}** — {a['distance_km']} كم — زمن وصول تقديري {a['eta_minutes_estimate']} دقيقة. {a['reason']}.")
+                    unit_id = a["unit_id"]
+                    route = google_maps_directions(units_by_id.get(unit_id), inc)
+                    route_link = f" · [اتجاهات {unit_id} في Google Maps]({route})" if route else ""
+                    st.markdown(f"• {UNIT_AR[a['kind']]} **{unit_id}** — {a['distance_km']} كم — زمن وصول تقديري {a['eta_minutes_estimate']} دقيقة. {a['reason']}.{route_link}")
             elif plan["status"] == "Needs review": st.warning("مطلوب استكمال النوع والموقع قبل تخصيص الموارد.")
             else: st.write("لم يتم تخصيص وحدات.")
             if plan.get("hospital"):
-                h=plan["hospital"]; st.write(f"🏥 إحالة مقترحة: **{h['name']}** — حجز سعة محاكاة {h['beds_reserved']} سرير — {h['distance_km']} كم.")
+                h = plan["hospital"]
+                hospital = hospitals_by_id.get(h["id"])
+                route = google_maps_directions(inc, hospital)
+                route_link = f" · [اتجاهات للمستشفى في Google Maps]({route})" if route else ""
+                st.markdown(f"🏥 إحالة مقترحة: **{h['name']}** — حجز سعة محاكاة {h['beds_reserved']} سرير — {h['distance_km']} كم.{route_link}")
             if plan["missing"]: st.warning("احتياجات غير مغطاة: "+"، ".join(UNIT_AR.get(x,x) for x in plan["missing"]))
     st.divider(); st.subheader("تعديل التخصيص قبل الاعتماد")
     st.caption("تقدر تغيّر الوحدة المقترحة من نفس النوع. بعد التعديل المشرف الآلي يعيد فحص التعارضات.")
@@ -431,7 +481,6 @@ with tabs[3]:
                 selected=st.selectbox(f"{plan['incident_id']} · {UNIT_AR[assignment['kind']]}",options,index=default_idx,key=f"edit_{st.session_state.plan_revision}_{plan['incident_id']}_{idx}")
                 edits.append((plan,idx,selected))
     if st.button("تطبيق التعديلات وإعادة تدقيق الخطة",use_container_width=True):
-        units_by_id = {unit["id"]: unit for unit in units}
         incidents_by_id = {incident["id"]: incident for incident in incidents}
         for plan, idx, selected in edits:
             assignment = plan["assignments"][idx]
