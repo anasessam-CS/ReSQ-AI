@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sqlite3
 from typing import Annotated, Literal
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
@@ -12,14 +13,12 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StringConstraints
 
 from gemini_key_store import read_saved_key
 from operation_store import StateConflict, load_operations, save_operations
 from resq_engine import (
     COUNT_LABELS,
-    INITIAL_HOSPITALS,
-    INITIAL_UNITS,
     MAP_PIN_LABEL,
     ResQOrchestrator,
     SupervisorAgent,
@@ -29,6 +28,7 @@ from resq_engine import (
     local_intake,
     make_incident,
     map_pin_in_cairo,
+    merge_simulation_resources,
     resolve_incident_location,
     risk_score,
 )
@@ -38,9 +38,22 @@ WEB_DIRECTORY = Path(__file__).resolve().parent / "web"
 CAIRO_TIME = ZoneInfo("Africa/Cairo")
 COUNT_FIELDS = ("injured", "trapped", "deaths")
 DECISION_PENDING = "بانتظار المشرف"
+DECISION_APPROVED = "معتمدة داخل المحاكاة"
+DECISION_REJECTED = "مرفوضة — مطلوب إعادة التخطيط"
 LOCATION_UNKNOWN = "غير محدد — مطلوب تأكيد"
 REVISION_CONFLICT = "سجل التشغيل اتحدّث. حدّث البيانات قبل إعادة المحاولة."
 PIN_OUTSIDE_CAIRO = "اختار موقع البلاغ داخل نطاق القاهرة الكبرى."
+FIELD_STATUS_AR = {
+    "en_route": "في الطريق",
+    "on_scene": "وصل موقع البلاغ",
+    "transporting": "جاري النقل",
+    "completed": "المهمة اكتملت",
+    "blocked": "فيه عائق",
+    "beds_ready": "سعة الاستقبال جاهزة",
+    "received": "تم الاستقبال",
+}
+HOSPITAL_STATUSES = {"beds_ready", "received", "completed", "blocked"}
+UNIT_STATUSES = {"en_route", "on_scene", "transporting", "completed", "blocked"}
 
 load_dotenv(Path(__file__).resolve().with_name(".env"))
 
@@ -53,6 +66,8 @@ app.mount("/static", StaticFiles(directory=WEB_DIRECTORY, check_dir=False), name
 Coordinate = tuple[StrictFloat, StrictFloat]
 ReportText = Annotated[str, StringConstraints(min_length=1, max_length=2000)]
 LocationText = Annotated[str, StringConstraints(max_length=120)]
+NoteText = Annotated[str, StringConstraints(max_length=1000)]
+ResourceId = Annotated[str, StringConstraints(min_length=1, max_length=30)]
 Count = Annotated[StrictInt, Field(ge=0, le=50)]
 Revision = Annotated[StrictInt, Field(ge=0)]
 
@@ -77,17 +92,28 @@ class DecisionInput(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     decision: Literal["approve", "reject"]
-    note: Annotated[str, StringConstraints(max_length=1000)] = ""
+    note: NoteText = ""
     revision: Revision
 
 
 class AssignmentInput(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    incident_id: Annotated[str, StringConstraints(min_length=1, max_length=30)]
-    unit_id: Annotated[str, StringConstraints(min_length=1, max_length=30)]
-    replacement_id: Annotated[str, StringConstraints(min_length=1, max_length=30)]
+    incident_id: ResourceId
+    unit_id: ResourceId
+    replacement_id: ResourceId
     revision: Revision
+
+
+class FieldFeedbackInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    incident_id: ResourceId
+    status: Literal["en_route", "on_scene", "transporting", "completed", "blocked", "beds_ready", "received"]
+    note: NoteText = ""
+    support_requested: StrictBool = False
+    support_note: NoteText = ""
+    revision: Revision | None = None
 
 
 @app.middleware("http")
@@ -109,6 +135,8 @@ async def invalid_request(_request: Request, error: RequestValidationError):
         "type": "اختار نوع حادث من القائمة.",
         "revision": "حدّث سجل التشغيل قبل إعادة المحاولة.",
         "note": "اكتب ملاحظة في حدود ١٠٠٠ حرف.",
+        "support_note": "اكتب تفاصيل الدعم في حدود ١٠٠٠ حرف.",
+        "status": "اختار حالة من القائمة.",
     }
     message = "اكتب عدد صحيح من صفر إلى ٥٠." if field in COUNT_FIELDS else messages.get(field)
     return JSONResponse(
@@ -163,11 +191,14 @@ def _operations(expected_revision=None):
         raise HTTPException(503, "تعذر قراءة سجل التشغيل المحفوظ.") from None
     if expected_revision is not None and revision != expected_revision:
         raise StateConflict
+    units, hospitals = merge_simulation_resources(state.get("units", []), state.get("hospitals", []))
+    state.update(units=units, hospitals=hospitals)
+    state.setdefault("field_reports", [])
     if not state.get("result"):
         result = ResQOrchestrator().run(
             state.get("incidents", demo_incidents()),
-            state.get("units", INITIAL_UNITS),
-            state.get("hospitals", INITIAL_HOSPITALS),
+            units,
+            hospitals,
         )
         state = {
             **state,
@@ -180,12 +211,14 @@ def _operations(expected_revision=None):
             "logs": state.get("logs", []),
             "plan_revision": state.get("plan_revision", 0),
         }
+    else:
+        state["result"].update(units=units, hospitals=hospitals)
     return revision, state
 
 
 def _operation_snapshot(revision, state):
     return {
-        **{key: state[key] for key in ("incidents", "units", "hospitals", "logs", "decision")},
+        **{key: state[key] for key in ("incidents", "units", "hospitals", "logs", "decision", "field_reports")},
         "plan": state["result"]["plan"],
         "audit": state["result"]["audit"],
         "revision": revision,
@@ -198,6 +231,47 @@ def _log(state, event, mode):
         "event": event,
         "mode": mode,
     })
+
+
+def _resource_snapshot(unit_id, revision, state):
+    resource = next((unit for unit in state["units"] if unit["id"] == unit_id), None)
+    hospital = next((hospital for hospital in state["hospitals"] if hospital["id"] == unit_id), None)
+    if hospital:
+        resource = {**hospital, "label": hospital["name"], "kind": "Hospital"}
+    if resource is None:
+        raise HTTPException(404, "المورد ده مش موجود في سجل المحاكاة.")
+
+    plan_status = {
+        DECISION_APPROVED: "Approved",
+        DECISION_REJECTED: "Rejected",
+    }.get(state["decision"], "Proposed")
+    incidents = {incident["id"]: incident for incident in state["incidents"]}
+    assignments = []
+    for plan in state["result"]["plan"]:
+        incident = incidents[plan["incident_id"]]
+        if hospital:
+            referral = plan.get("hospital")
+            if referral and referral["id"] == unit_id:
+                assignments.append({
+                    **referral,
+                    "unit_id": unit_id,
+                    "kind": "Hospital",
+                    "incident": incident,
+                    "plan_status": plan_status,
+                })
+        else:
+            assignments.extend(
+                {**assignment, "incident": incident, "plan_status": plan_status}
+                for assignment in plan["assignments"]
+                if assignment["unit_id"] == unit_id
+            )
+    return {
+        "unit": resource,
+        "assignments": assignments,
+        "field_reports": [report for report in state["field_reports"] if report["unit_id"] == unit_id],
+        "revision": revision,
+        "decision": state["decision"],
+    }
 
 
 def _reviewed_incident(payload: ReviewedReportInput, incident_id: str):
@@ -235,6 +309,45 @@ def current_operations():
     return _operation_snapshot(*_operations())
 
 
+@app.get("/api/units/{unit_id}")
+def resource_details(unit_id: str):
+    return _resource_snapshot(unit_id, *_operations())
+
+
+@app.post("/api/units/{unit_id}/feedback", status_code=201, dependencies=[Depends(require_json)])
+def report_field_feedback(unit_id: str, payload: FieldFeedbackInput):
+    revision, state = _operations(payload.revision)
+    view = _resource_snapshot(unit_id, revision, state)
+    if state["decision"] == DECISION_REJECTED or not any(
+        assignment["incident"]["id"] == payload.incident_id for assignment in view["assignments"]
+    ):
+        raise HTTPException(409, "البلاغ ده مش ضمن تكليفات المورد الحالية. حدّث صفحة المورد.")
+    allowed_statuses = HOSPITAL_STATUSES if view["unit"]["kind"] == "Hospital" else UNIT_STATUSES
+    if payload.status not in allowed_statuses:
+        raise HTTPException(422, "اختار حالة مناسبة لنوع المورد.")
+    if payload.support_requested and not payload.support_note:
+        raise HTTPException(422, "اكتب نوع الدعم المطلوب.")
+    if payload.support_note and not payload.support_requested:
+        raise HTTPException(422, "فعّل طلب الدعم قبل كتابة تفاصيله.")
+
+    report = {
+        "id": uuid4().hex,
+        "unit_id": unit_id,
+        "incident_id": payload.incident_id,
+        "status": payload.status,
+        "note": payload.note,
+        "support_requested": payload.support_requested,
+        "support_note": payload.support_note,
+        "time": datetime.now(CAIRO_TIME).strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    state["field_reports"].append(report)
+    event = f"{view['unit']['label']} · {payload.incident_id} · {FIELD_STATUS_AR[payload.status]}"
+    if payload.support_requested:
+        event += " · طلب دعم"
+    _log(state, event, "Field report")
+    return _resource_snapshot(unit_id, save_operations(revision, state), state)
+
+
 @app.post("/api/reports/preview", dependencies=[Depends(require_json)])
 def preview_report(payload: ReportInput):
     _validate_pin(payload.pin)
@@ -268,10 +381,10 @@ def decide(payload: DecisionInput):
     if payload.decision == "approve":
         if not result["audit"]["passed"] or any(plan["status"] == "Needs review" for plan in result["plan"]):
             raise HTTPException(422, "راجع التعارضات والبلاغات اللي لسه محتاجة تحديد النوع أو الموقع قبل الاعتماد.")
-        state["decision"] = "معتمدة داخل المحاكاة"
+        state["decision"] = DECISION_APPROVED
         _log(state, f"اعتماد الخطة: {payload.note or 'بدون ملاحظات'}", "Human approval")
     else:
-        state["decision"] = "مرفوضة — مطلوب إعادة التخطيط"
+        state["decision"] = DECISION_REJECTED
         _log(state, f"رفض الخطة: {payload.note or 'لم يذكر سبب'}", "Human rejection")
     return _operation_snapshot(save_operations(revision, state), state)
 

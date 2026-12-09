@@ -80,12 +80,13 @@ if "incidents" not in st.session_state:
     st.session_state.next_id = 4
     st.session_state.decision = "بانتظار المشرف"
     st.session_state.logs = []
+st.session_state.setdefault("field_reports", [])
 
 persistent_operations = os.getenv("RESQ_PERSIST_STATE", "") == "1" or (
     os.getenv("RESQ_PERSIST_STATE") != "0"
     and st.get_option("server.address") in {"localhost", "127.0.0.1", "::1"}
 )
-operation_fields = ("result", "incidents", "units", "hospitals", "next_id", "decision", "logs", "plan_revision")
+operation_fields = ("result", "incidents", "units", "hospitals", "next_id", "decision", "logs", "plan_revision", "field_reports")
 
 if persistent_operations and "operation_revision" not in st.session_state:
     try:
@@ -138,11 +139,14 @@ def active_gemini_key():
 
 def run_pipeline(use_api=True, cases=None, *, persist=True, event="تشغيل دورة الوكلاء الخمسة"):
     key = active_gemini_key() if use_api else ""
+    units, hospitals = merge_simulation_resources(st.session_state.units, st.session_state.hospitals)
     with st.spinner("الوكلاء بيحللوا البلاغات وبيبنوا خطة الاستجابة..."):
-        result = ResQOrchestrator().run(st.session_state.incidents if cases is None else cases, st.session_state.units, st.session_state.hospitals, key)
+        result = ResQOrchestrator().run(st.session_state.incidents if cases is None else cases, units, hospitals, key)
     st.session_state.plan_revision = st.session_state.get("plan_revision", 0) + 1
     st.session_state.result = result
     st.session_state.incidents = result["incidents"]
+    st.session_state.units = units
+    st.session_state.hospitals = hospitals
     st.session_state.decision = "بانتظار المشرف"
     st.session_state.logs.append({"time":datetime.now(ZoneInfo("Africa/Cairo")).strftime("%Y-%m-%d %H:%M:%S"),"event":event,"mode":result["model_mode"]})
     if persist:

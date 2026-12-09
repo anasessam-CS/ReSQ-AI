@@ -29,6 +29,66 @@ INITIAL_HOSPITALS = [
     {"id":"HOSP-02","name":"مستشفى محاكاة وسط القاهرة","lat":30.0450,"lon":31.2350,"beds_available":4,"status":"Available"},
     {"id":"HOSP-03","name":"مستشفى محاكاة جنوب القاهرة","lat":29.9700,"lon":31.2550,"beds_available":4,"status":"Available"},
 ]
+
+SIMULATION_DISTRICTS = (
+    ("شمال القاهرة", 30.1320, 31.2510),
+    ("مصر الجديدة", 30.0990, 31.3340),
+    ("مدينة نصر", 30.0540, 31.3690),
+    ("القاهرة الجديدة", 30.0160, 31.4440),
+    ("المعادي", 29.9620, 31.2720),
+    ("حلوان", 29.8560, 31.3050),
+    ("الجيزة", 30.0110, 31.1750),
+    ("وسط البلد", 30.0450, 31.2230),
+)
+
+
+def _additional_simulation_units():
+    fleet_sizes = (
+        ("Ambulance", "AMB", 4, 64, 2),
+        ("Fire Truck", "FIR", 3, 24, 0),
+        ("Rescue Team", "RES", 2, 24, 0),
+        ("Patrol", "PAT", 3, 24, 0),
+    )
+    for category, (kind, prefix, first, last, capacity) in enumerate(fleet_sizes):
+        for number in range(first, last + 1):
+            row, district = divmod(number - 1, len(SIMULATION_DISTRICTS))
+            _, lat, lon = SIMULATION_DISTRICTS[district]
+            yield {
+                "id": f"{prefix}-{number:02d}",
+                "kind": kind,
+                "label": f"{UNIT_AR[kind]} {number:02d}",
+                "lat": round(lat + (row % 3 - 1) * 0.002 + category * 0.0005, 5),
+                "lon": round(lon + (row // 3 - 1) * 0.002, 5),
+                "status": "Available",
+                "capacity": capacity,
+            }
+
+
+INITIAL_UNITS.extend(_additional_simulation_units())
+INITIAL_HOSPITALS.extend(
+    {
+        "id": f"HOSP-{number:02d}",
+        "name": f"مستشفى محاكاة {district}",
+        "lat": lat,
+        "lon": lon,
+        "beds_available": 64,
+        "status": "Available",
+    }
+    for number, (district, lat, lon) in enumerate(SIMULATION_DISTRICTS[:6], start=4)
+)
+
+
+def merge_simulation_resources(units, hospitals):
+    """Add newly modeled resources while preserving records from saved operations."""
+    def merge(saved, defaults):
+        resources = {item["id"]: dict(item) for item in saved}
+        for item in defaults:
+            resources.setdefault(item["id"], dict(item))
+        return list(resources.values())
+
+    return merge(units, INITIAL_UNITS), merge(hospitals, INITIAL_HOSPITALS)
+
+
 KNOWN_PLACES = {
     "مدينة نصر":(30.0511,31.3656), "nasr city":(30.0511,31.3656), "مصر الجديدة":(30.0870,31.3220), "هليوبوليس":(30.0870,31.3220),
     "المعادي":(29.9602,31.2569), "حلوان":(29.8414,31.3008), "الزمالك":(30.0609,31.2197), "الدقي":(30.0384,31.2123),
@@ -129,7 +189,7 @@ def extract_location(report: str) -> str | None:
 
 TYPE_TERMS = {
     "Fire": ["حريق", "حريقة", "حرايق", "نار", "دخان", "مولع", "مولعة", "ولعت", "ولع", "بتولع", "بتتحرق", "fire"],
-    "Water Rescue": ["غرق", "بيغرق", "بتغرق", "غرقان", "غرقانة", "غريق", "إنقاذ مائي", "water rescue"],
+    "Water Rescue": ["غرق", "غرقوا", "بيغرق", "بيغرقوا", "بتغرق", "غرقان", "غرقانة", "غرقانين", "غريق", "إنقاذ مائي", "water rescue"],
     "Road Accident": ["حادث", "حادثة", "خبط", "خبطت", "اتخبط", "اتخبطت", "تصادم", "انقلاب", "اتقلبت", "اتقلب", "دهس", "داس على", "عربية دخلت في", "collision", "accident"],
     "Medical Emergency": ["اغمى عليه", "مغمى عليه", "مغمي عليها", "فقد الوعي", "مش بيتنفس", "مش بتتنفس", "مش قادر يتنفس", "وقع من طوله", "تشنج", "جلطة", "أزمة قلبية", "نزيف", "إسعاف"],
 }

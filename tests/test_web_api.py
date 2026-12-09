@@ -6,7 +6,8 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from operation_store import load_operations
+from operation_store import load_operations, save_operations
+from resq_engine import INITIAL_HOSPITALS, INITIAL_UNITS, ResQOrchestrator, demo_incidents
 from web_api import app
 
 
@@ -128,3 +129,91 @@ class WebApiTests(unittest.TestCase):
         changed = next(item for item in updated["plan"] if item["incident_id"] == plan["incident_id"])
         self.assertIn(replacement["id"], {item["unit_id"] for item in changed["assignments"]})
         self.assertEqual(updated["logs"][-1]["mode"], "Human edit")
+
+    def test_older_store_get_expands_fleet_without_altering_plan_or_decision(self):
+        units = [dict(unit) for unit in INITIAL_UNITS[:8]]
+        units[0]["status"] = "Unavailable"
+        hospitals = INITIAL_HOSPITALS[:3]
+        result = ResQOrchestrator().run(demo_incidents(), units, hospitals)
+        save_operations(0, {
+            "result": result, "incidents": result["incidents"], "units": units, "hospitals": hospitals,
+            "next_id": 4, "plan_revision": 1, "decision": "معتمدة داخل المحاكاة", "logs": [],
+        })
+
+        snapshot = self.client.get("/api/operations").json()
+        self.assertEqual(len(snapshot["units"]), len(INITIAL_UNITS))
+        self.assertEqual(len(snapshot["hospitals"]), len(INITIAL_HOSPITALS))
+        self.assertEqual(snapshot["plan"], result["plan"])
+        self.assertIn("معتمدة", snapshot["decision"])
+        self.assertEqual(snapshot["units"][0]["status"], "Unavailable")
+        revision, saved = load_operations()
+        self.assertEqual(revision, 1)
+        self.assertEqual(len(saved["units"]), 8)
+
+        updated = self.client.post("/api/reports", json={"report": "في حريقة في المعادي", "revision": 1})
+        self.assertEqual(updated.status_code, 201)
+        self.assertEqual(len(load_operations()[1]["units"]), len(INITIAL_UNITS))
+        self.assertEqual(load_operations()[1]["units"][0]["status"], "Unavailable")
+
+    def test_unit_feedback_updates_supervisor_log_and_keeps_assignment(self):
+        operations = self.client.get("/api/operations").json()
+        plan = next(plan for plan in operations["plan"] if plan["assignments"])
+        unit_id = plan["assignments"][0]["unit_id"]
+        resource = f"/api/units/{unit_id}"
+        proposed = self.client.get(resource).json()
+        self.assertEqual(proposed["assignments"][0]["plan_status"], "Proposed")
+        self.assertEqual(proposed["assignments"][0]["incident"]["id"], plan["incident_id"])
+        self.assertEqual(proposed["field_reports"], [])
+
+        self.assertEqual(self.client.post("/api/decision", json={"decision": "approve", "revision": 0}).status_code, 200)
+        feedback = {
+            "incident_id": plan["incident_id"], "status": "on_scene", "note": "وصلنا إلى الموقع",
+            "support_requested": True, "support_note": "فريق إضافي", "revision": 1,
+        }
+        incomplete = self.client.post(f"{resource}/feedback", json={**feedback, "support_note": " "})
+        self.assertEqual(incomplete.status_code, 422)
+        sent = self.client.post(f"{resource}/feedback", json=feedback)
+        self.assertEqual(sent.status_code, 201)
+        self.assertEqual(sent.json()["revision"], 2)
+        self.assertEqual(sent.json()["assignments"][0]["plan_status"], "Approved")
+        report = sent.json()["field_reports"][0]
+        self.assertEqual((report["status"], report["support_note"]), ("on_scene", "فريق إضافي"))
+        snapshot = self.client.get("/api/operations").json()
+        self.assertEqual(snapshot["field_reports"], [report])
+        self.assertEqual(snapshot["plan"], operations["plan"])
+        self.assertIn("طلب دعم", snapshot["logs"][-1]["event"])
+
+        stale = self.client.post(f"{resource}/feedback", json=feedback)
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(self.client.get(resource).json()["field_reports"], [report])
+
+    def test_hospital_can_report_on_referral_but_cannot_use_vehicle_status(self):
+        operations = self.client.get("/api/operations").json()
+        plan = next(plan for plan in operations["plan"] if plan["hospital"])
+        hospital_id = plan["hospital"]["id"]
+        resource = f"/api/units/{hospital_id}"
+        result = self.client.get(resource).json()
+        self.assertEqual(result["unit"]["kind"], "Hospital")
+        assignment = next(item for item in result["assignments"] if item["incident"]["id"] == plan["incident_id"])
+        self.assertEqual(assignment["beds_reserved"], plan["hospital"]["beds_reserved"])
+
+        feedback = {"incident_id": plan["incident_id"], "status": "on_scene"}
+        self.assertEqual(self.client.post(f"{resource}/feedback", json=feedback).status_code, 422)
+        feedback["status"] = "received"
+        sent = self.client.post(f"{resource}/feedback", json=feedback)
+        self.assertEqual(sent.status_code, 201)
+        self.assertEqual(sent.json()["field_reports"][0]["status"], "received")
+
+    def test_feedback_requires_matching_active_resource_assignment(self):
+        operations = self.client.get("/api/operations").json()
+        plan = next(plan for plan in operations["plan"] if plan["assignments"])
+        other_plan = next(other for other in operations["plan"] if other["incident_id"] != plan["incident_id"])
+        resource = f"/api/units/{plan['assignments'][0]['unit_id']}"
+        self.assertEqual(self.client.get("/api/units/UNKNOWN").status_code, 404)
+        feedback = {"incident_id": other_plan["incident_id"], "status": "on_scene"}
+        self.assertEqual(self.client.post(f"{resource}/feedback", json=feedback).status_code, 409)
+        self.assertEqual(self.client.post("/api/decision", json={"decision": "reject", "revision": 0}).status_code, 200)
+        self.assertEqual(self.client.get(resource).json()["assignments"][0]["plan_status"], "Rejected")
+        feedback["incident_id"] = plan["incident_id"]
+        self.assertEqual(self.client.post(f"{resource}/feedback", json=feedback).status_code, 409)
+        self.assertEqual(self.client.get("/api/operations").json()["field_reports"], [])

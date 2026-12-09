@@ -105,6 +105,39 @@ class ResQTests(unittest.TestCase):
         used=[a['unit_id'] for p in r['plan'] for a in p['assignments']]
         self.assertEqual(len(used),len(set(used)))
         self.assertEqual(len(r['plan']),4)
+
+    def test_fleet_handles_twenty_concurrent_fires_with_casualties(self):
+        districts = ("مدينة نصر", "مصر الجديدة", "المعادي", "المهندسين", "شبرا")
+        cases = [
+            make_incident(f"LOAD-{index:02d}", f"حريقة في {districts[index % len(districts)]} وفيه ٤ مصابين و٢ محاصرين")
+            for index in range(20)
+        ]
+        result = ResQOrchestrator().run(cases, INITIAL_UNITS, INITIAL_HOSPITALS)
+        self.assertEqual(len(result["plan"]), 20)
+        self.assertTrue(result["audit"]["passed"])
+        self.assertEqual(result["audit"]["shortages"], [])
+        used = [assignment["unit_id"] for plan in result["plan"] for assignment in plan["assignments"]]
+        self.assertEqual(len(used), 100)
+        self.assertEqual(len(set(used)), len(used))
+        for plan in result["plan"]:
+            self.assertEqual(plan["hospital"]["beds_reserved"], 4)
+
+    def test_fleet_handles_twenty_mixed_incidents(self):
+        scenarios = (
+            "حريقة في مدينة نصر فيها أربعة مصابين واتنين محاصرين",
+            "عربية اتقلبت على صلاح سالم وفيه أربعة مصابين واتنين محاصرين",
+            "اتنين بيغرقوا في كورنيش النيل ومعاهم أربعة مصابين",
+            "في شبرا واحد أغمي عليه واتنين مصابين محتاجين إسعاف",
+        )
+        cases = [make_incident(f"MIX-{index:02d}", scenarios[index % len(scenarios)]) for index in range(20)]
+        result = ResQOrchestrator().run(cases, INITIAL_UNITS, INITIAL_HOSPITALS)
+        self.assertEqual(
+            {case["type"] for case in result["incidents"]},
+            {"Fire", "Road Accident", "Water Rescue", "Medical Emergency"},
+        )
+        self.assertTrue(result["audit"]["passed"])
+        self.assertEqual(result["audit"]["shortages"], [])
+
     def test_cairo_only_geography(self):
         lat,lon,_=resolve_cairo_location('مدينة نصر')
         self.assertTrue(29.65<=lat<=30.35 and 30.95<=lon<=31.65)

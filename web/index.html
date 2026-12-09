@@ -58,7 +58,7 @@
             </div>
             <div class="map-stage"><div class="map" id="dashboard-map" aria-label="خريطة البلاغات والوحدات في القاهرة"></div></div>
             <div class="map-legend" aria-label="مفتاح الخريطة">
-              <span><i class="dot red"></i>حرجة</span><span><i class="dot orange"></i>عالية</span><span><i class="dot blue"></i>متوسطة</span><span><i class="dot green"></i>منخفضة</span><span><i class="dot unit-dot"></i>وحدة استجابة</span>
+              <span><i class="dot red"></i>حرجة</span><span><i class="dot orange"></i>عالية</span><span><i class="dot blue"></i>متوسطة</span><span><i class="dot green"></i>منخفضة</span><span><i class="dot unit-dot"></i>وحدة مخصّصة</span>
             </div>
           </section>
           <section class="panel queue-panel">
@@ -120,19 +120,109 @@
       </section>
 
       <section data-view="resources" class="view" hidden>
-        <div class="view-heading"><h1>خطة الموارد</h1><p>راجع التخصيصات وقرار الاعتماد داخل المحاكاة.</p></div>
+        <div class="view-heading"><h1>خطة الموارد</h1><p>تابع الوحدات المخصّصة وتحديثات الطواقم وقرارات الاعتماد.</p></div>
+
+        <div class="resource-topline">
+          <section class="panel field-inbox">
+            <div class="panel-heading">
+              <div><h2>متابعة الميدان</h2><p>تحديثات حالة الحوادث وطلبات الإمداد من الطواقم.</p></div>
+              <button class="button secondary" type="button" data-refresh>حدّث المتابعة</button>
+            </div>
+            <div id="field-alerts" class="panel-body" aria-live="polite"><p class="empty-state">جاري تحميل تحديثات الميدان…</p></div>
+          </section>
+          <section class="panel resource-directory">
+            <div class="panel-heading">
+              <div><h2>دليل الوحدات والمستشفيات</h2><p>افتح صفحة المورد لمراجعة البلاغ وإرسال تحديث.</p></div>
+              <span id="resource-count" class="queue-count"></span>
+            </div>
+            <div class="directory-tools">
+              <label class="search"><span class="search-symbol" aria-hidden="true"></span><input id="resource-search" type="search" aria-label="ابحث عن وحدة أو مستشفى" placeholder="الاسم أو كود الوحدة"></label>
+              <select id="resource-kind" aria-label="فلترة نوع المورد">
+                <option value="all">كل الموارد</option>
+                <option value="Ambulance">إسعاف</option>
+                <option value="Fire Truck">مطافئ</option>
+                <option value="Rescue Team">إنقاذ</option>
+                <option value="Patrol">دورية</option>
+                <option value="Hospital">مستشفيات</option>
+              </select>
+            </div>
+            <div id="resource-list" class="panel-body resource-cards" aria-live="polite"></div>
+          </section>
+        </div>
+
         <div class="report-layout">
-          <section class="panel"><div class="panel-heading"><h2>مقترح الاستجابة</h2></div><div id="response-plan" class="panel-body"></div></section>
-          <div class="panel-stack">
-            <section class="panel"><div class="panel-heading"><h2>قرار المشرف</h2></div><div class="panel-body form-stack">
+          <section class="panel">
+            <div class="panel-heading"><h2>مقترح الاستجابة</h2></div>
+            <div id="response-plan" class="panel-body"></div>
+          </section>
+          <section class="panel">
+            <div class="panel-heading"><h2>قرار المشرف</h2></div>
+            <div class="panel-body form-stack">
               <div id="audit-summary"></div>
-              <label for="decision-note">ملاحظات القرار</label><textarea id="decision-note" rows="3" maxlength="1000" placeholder="اكتب سبب القرار أو تعليمات المراجعة"></textarea>
+              <label for="decision-note">ملاحظات القرار</label>
+              <textarea id="decision-note" rows="3" maxlength="1000" placeholder="اكتب سبب القرار أو تعليمات المراجعة"></textarea>
               <div class="button-row"><button type="button" class="button primary" data-decision="approve">اعتمد الخطة</button><button type="button" class="button secondary" data-decision="reject">ارفض الخطة</button></div>
               <p id="decision-status" role="status"></p>
-            </div></section>
-            <section class="panel"><div class="panel-heading"><h2>الوحدات والمستشفيات</h2></div><div id="resource-list" class="panel-body"></div></section>
-          </div>
+            </div>
+          </section>
         </div>
+
+      </section>
+
+      <section data-view="unit" class="view field-view" hidden>
+        <a class="breadcrumb-link" id="unit-back" href="#resources">→ رجوع لخطة الموارد</a>
+        <header class="unit-header">
+          <div>
+            <h1 id="unit-heading">صفحة المورد</h1>
+            <p id="unit-subtitle">تحميل التخصيص الحالي…</p>
+          </div>
+          <div class="unit-header-actions">
+            <span id="unit-status" class="unit-status" role="status"></span>
+            <button class="button hero-button" type="button" data-refresh>حدّث البلاغ</button>
+          </div>
+        </header>
+
+        <div class="report-layout">
+          <section class="panel">
+            <div class="panel-heading"><div><h2>البلاغ المخصّص</h2><p>الموقع، الأولوية، وبيانات الحادث.</p></div></div>
+            <div id="unit-assignments" class="panel-body" aria-live="polite"></div>
+          </section>
+          <section class="panel">
+            <div class="panel-heading"><div><h2>تحديث للمشرف</h2><p>سجّل حالة الحادث واطلب إمدادات عند الحاجة.</p></div></div>
+            <div class="panel-body form-stack">
+              <form id="unit-feedback-form" class="form-stack" hidden>
+                <label for="unit-feedback-incident">البلاغ</label>
+                <select id="unit-feedback-incident" name="incident_id" required></select>
+                <label for="unit-feedback-status">حالة الحادث</label>
+                <select id="unit-feedback-status" name="status" required>
+                  <option value="">اختار الحالة</option>
+                  <option value="en_route">في الطريق</option>
+                  <option value="on_scene">وصلنا للموقع</option>
+                  <option value="transporting">جاري نقل المصابين</option>
+                  <option value="completed">تم التعامل مع الحادث</option>
+                  <option value="blocked">فيه عائق للاستجابة</option>
+                </select>
+                <label for="unit-feedback-note">ملاحظة من الموقع</label>
+                <textarea id="unit-feedback-note" name="note" rows="4" maxlength="1000" placeholder="إيه اللي حصل على الأرض؟"></textarea>
+                <label class="support-toggle">
+                  <input type="checkbox" name="support_requested">
+                  <span>اطلب إمدادات إضافية</span>
+                </label>
+                <div id="unit-support-fields" class="form-stack support-fields" hidden>
+                  <label for="unit-support-note">الإمدادات المطلوبة</label>
+                  <textarea id="unit-support-note" name="support_note" rows="3" maxlength="500" placeholder="مثال: محتاجين عربية إسعاف إضافية وفريق إنقاذ"></textarea>
+                </div>
+                <button type="submit" class="button primary">ابعت التحديث للمشرف</button>
+              </form>
+              <p id="unit-feedback-message" role="status" aria-live="polite"></p>
+            </div>
+          </section>
+        </div>
+
+        <section class="panel unit-history">
+          <div class="panel-heading"><h2>تاريخ تحديثات المورد</h2></div>
+          <div id="unit-timeline" class="panel-body" aria-live="polite"></div>
+        </section>
       </section>
 
       <section data-view="history" class="view" hidden>

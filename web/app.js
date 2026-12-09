@@ -22,10 +22,22 @@ const TITLES = {
 };
 const PRIORITIES = { Critical: "حرجة", High: "عالية", Medium: "متوسطة", Low: "منخفضة" };
 const UNIT_TYPES = { Ambulance: "إسعاف", "Fire Truck": "مطافئ", "Rescue Team": "إنقاذ", Patrol: "مرور", "Hospital beds": "أسرة المستشفيات" };
+const FIELD_STATUSES = {
+  en_route: "في الطريق",
+  on_scene: "وصلت للموقع",
+  transporting: "بتنقل حالة",
+  completed: "المهمة اكتملت",
+  blocked: "فيه عائق",
+  beds_ready: "الأسرة جاهزة",
+  received: "تم استقبال الحالة",
+};
+const FIELD_UNIT_STATUSES = ["en_route", "on_scene", "transporting", "completed", "blocked"];
+const HOSPITAL_STATUSES = ["beds_ready", "received", "completed", "blocked"];
 const LOG_TYPES = {
   "Human approval": "اعتماد",
   "Human rejection": "رفض",
   "Human edit": "تعديل",
+  "Field report": "تحديث ميداني",
   "Local parser": "تحليل محلي",
   "Local fallback": "تحليل محلي",
 };
@@ -41,6 +53,13 @@ const state = {
   dashboardMarkers: null,
   reportMap: null,
   reportMarker: null,
+  unitId: null,
+  unitSnapshot: null,
+  unitIncidentId: null,
+  unitRequest: 0,
+  feedbackPending: false,
+  fieldRevision: -1,
+  fieldReports: [],
   toastTimer: null,
 };
 
@@ -145,13 +164,25 @@ function chosenIncident() {
 
 function setView() {
   const name = window.location.hash.slice(1);
-  const view = $$( "[data-view]" ).some((section) => section.dataset.view === name) ? name : "dashboard";
+  const match = /^unit\/([A-Za-z0-9-]{1,40})$/.exec(name);
+  const unitId = match?.[1].toUpperCase() || null;
+  const view = unitId ? "unit" : $$("[data-view]").some((section) => section.dataset.view === name) ? name : "dashboard";
+  const previousView = state.view;
   state.view = view;
+  if (state.unitId !== unitId) {
+    state.unitRequest++;
+    state.unitId = unitId;
+    state.unitSnapshot = null;
+    state.unitIncidentId = null;
+    state.feedbackPending = false;
+    $("#unit-feedback-form")?.reset();
+    banner($("#unit-feedback-message"), "");
+  }
   for (const section of $$("[data-view]")) section.hidden = section.dataset.view !== view;
   for (const nav of $$("[data-nav]")) {
     if (nav.dataset.nav === view) nav.setAttribute("aria-current", "page");
     else nav.removeAttribute("aria-current");
-    nav.classList.toggle("active", nav.dataset.nav === view);
+    nav.classList.toggle("active", nav.dataset.nav === (view === "unit" ? "resources" : view));
   }
   if (view === "dashboard" || view === "report") {
     requestAnimationFrame(() => {
@@ -165,7 +196,22 @@ function setView() {
       }
     });
   }
-  document.title = `${{ dashboard: "غرفة العمليات", report: "بلاغ جديد", history: "سجل التشغيل", resources: "خطة الاستجابة" }[view]} | ResQ AI`;
+  if (view === "unit") {
+    if (!state.unitSnapshot) {
+      setText("#unit-heading", unitId || "صفحة الوحدة");
+      setText("#unit-subtitle", unitId ? "جاري تحميل تكليف الوحدة…" : "اختار وحدة من دليل الموارد.");
+      setText("#unit-status", "");
+      $("#unit-assignments")?.replaceChildren();
+      $("#unit-timeline")?.replaceChildren();
+      renderUnitForm();
+    }
+    if (unitId) refreshUnit();
+  }
+  if (view === "resources" && previousView !== view && state.operations) {
+    refreshOperations().catch((error) => notify(error.message, true));
+  }
+  const pageTitles = { dashboard: "غرفة العمليات", report: "بلاغ جديد", history: "سجل التشغيل", resources: "خطة الاستجابة", unit: "صفحة الوحدة" };
+  document.title = `${pageTitles[view]} | ResQ AI`;
 }
 
 function initMap(id) {
@@ -200,7 +246,9 @@ function initDashboardMap() {
 function renderMap() {
   if (!state.dashboardMarkers || !state.operations) return;
   state.dashboardMarkers.clearLayers();
+  const assigned = new Set(state.operations.plan.flatMap((plan) => plan.assignments.map(({ unit_id }) => unit_id)));
   for (const unit of state.operations.units) {
+    if (!assigned.has(unit.id)) continue;
     const coordinates = point(unit);
     if (!coordinates) continue;
     const marker = window.L.circleMarker(coordinates, {
@@ -388,12 +436,15 @@ function renderDetail() {
 }
 
 function acceptOperations(operations) {
+  if (state.operations && operations.revision < state.operations.revision) return;
   state.operations = operations;
+  updateFieldInbox(operations);
   if (!chosenIncident()) state.activeIncident = incidentList()[0]?.id ?? null;
+  const assigned = new Set(operations.plan.flatMap((plan) => plan.assignments.map(({ unit_id }) => unit_id)));
   for (const [name, count] of Object.entries({
     total: operations.incidents.length,
     critical: operations.incidents.filter((incident) => incident.priority === "Critical").length,
-    units: operations.units.filter((unit) => unit.status === "Available").length,
+    units: operations.units.filter((unit) => unit.status === "Available" && !assigned.has(unit.id)).length,
     unresolved: operations.plan.filter((plan) => plan.status === "Needs review").length,
   })) {
     setText(`#kpi-${name}, [data-kpi="${name}"]`, number(count));
@@ -562,30 +613,51 @@ function updateReportCount() {
   if (field) setText("#report-count", number(field.value.length));
 }
 
-function renderResources() {
+function unitLink(id, label = id) {
+  const link = node("a", "unit-link incident-id", label);
+  link.href = `#unit/${encodeURIComponent(id)}`;
+  return link;
+}
+
+function renderDirectory() {
   const operations = state.operations;
   const list = $("#resource-list");
-  if (list) {
-    const assigned = new Set(operations.plan.flatMap((plan) => plan.assignments.map((assignment) => assignment.unit_id)));
-    const rows = [];
-    for (const unit of operations.units) {
-      const row = node("article", "resource-row");
-      const copy = node("div", "resource-name");
-      copy.append(node("strong", "", unit.label || UNIT_TYPES[unit.kind] || unit.kind), node("span", "incident-id", unit.id));
-      const status = assigned.has(unit.id) ? "ضمن الخطة" : unit.status === "Available" ? "متاحة" : "غير متاحة";
-      row.append(copy, node("span", "badge muted", status));
-      rows.push(row);
-    }
+  if (!list) return;
+  if (!operations) {
+    list.replaceChildren(empty("جاري تحميل دليل الموارد…"));
+    return;
+  }
+  const term = normalize($("#resource-search")?.value);
+  const kind = $("#resource-kind")?.value || "all";
+  const assigned = new Set(operations.plan.flatMap((plan) => plan.assignments.map((assignment) => assignment.unit_id)));
+  const rows = [];
+  for (const unit of operations.units) {
+    const label = unit.label || UNIT_TYPES[unit.kind] || unit.kind;
+    if ((kind !== "all" && kind !== unit.kind) || !normalize(`${unit.id} ${label} ${unit.kind}`).includes(term)) continue;
+    const row = node("article", "resource-row");
+    const copy = node("div", "resource-name");
+    copy.append(node("strong", "", label), unitLink(unit.id));
+    const status = assigned.has(unit.id) ? "ضمن الخطة" : unit.status === "Available" ? "متاحة" : "غير متاحة";
+    row.append(copy, node("span", "badge muted", status));
+    rows.push(row);
+  }
+  if (kind === "all" || kind === "Hospital") {
     for (const hospital of operations.hospitals) {
+      if (!normalize(`${hospital.id} ${hospital.name}`).includes(term)) continue;
       const row = node("article", "resource-row");
       const copy = node("div", "resource-name");
-      copy.append(node("strong", "", hospital.name), node("span", "incident-id", hospital.id));
+      copy.append(node("strong", "", hospital.name), unitLink(hospital.id));
       row.append(copy, node("span", "badge muted", `${number(hospital.beds_available)} سرير`));
       rows.push(row);
     }
-    list.replaceChildren(...(rows.length ? rows : [empty("مفيش موارد مسجلة.")]));
   }
+  setText("#resource-count", number(rows.length));
+  list.replaceChildren(...(rows.length ? rows : [empty("مفيش موارد مطابقة للبحث.")]));
+}
 
+function renderResources() {
+  const operations = state.operations;
+  renderDirectory();
   const planContainer = $("#response-plan");
   if (planContainer) {
     const assigned = new Set(operations.plan.flatMap((plan) => plan.assignments.map((assignment) => assignment.unit_id)));
@@ -608,7 +680,7 @@ function renderResources() {
         const copy = node("div", "assignment-copy");
         copy.append(
           node("strong", "", resource?.label || UNIT_TYPES[assignment.kind] || assignment.unit_id),
-          node("span", "incident-id", assignment.unit_id),
+          unitLink(assignment.unit_id),
           node("span", "", `${number(assignment.distance_km)} كم · ${number(assignment.eta_minutes_estimate)} د تقريبًا`),
         );
         row.append(copy);
@@ -629,7 +701,11 @@ function renderResources() {
         const hospital = operations.hospitals.find(({ id: hospitalId }) => hospitalId === plan.hospital.id);
         const row = node("div", "assignment-row");
         const copy = node("div", "assignment-copy");
-        copy.append(node("strong", "", plan.hospital.name), node("span", "", `${number(plan.hospital.beds_reserved)} سرير في الخطة`));
+        copy.append(
+          node("strong", "", plan.hospital.name),
+          unitLink(plan.hospital.id),
+          node("span", "", `${number(plan.hospital.beds_reserved)} سرير في الخطة`),
+        );
         row.append(copy);
         const href = point(incident) && point(hospital) ? directions(hospital, incident) : null;
         if (href) row.append(mapLink(href, "الاتجاهات"));
@@ -693,6 +769,246 @@ async function submitDecision(decision) {
   }
 }
 
+function currentFieldAssignment() {
+  return state.unitSnapshot?.assignments.find(({ incident }) => incident.id === state.unitIncidentId);
+}
+
+function reportTime(report) {
+  const timestamp = node("time", "field-report-time", report.time || "");
+  if (report.time) timestamp.dateTime = report.time.replace(" ", "T");
+  return timestamp;
+}
+
+function fieldReportRow(report, includeUnit = false) {
+  const row = node("article", `field-report-row field-update${report.support_requested ? " is-support" : ""}`);
+  const header = node("div", "field-report-heading");
+  if (includeUnit) header.append(unitLink(report.unit_id));
+  header.append(node("span", "incident-id", report.incident_id), reportTime(report));
+  row.append(header, node("strong", "field-report-status", FIELD_STATUSES[report.status] || "تحديث ميداني"));
+  if (report.note) row.append(node("p", "field-report-note", report.note));
+  if (report.support_requested) {
+    row.append(node("p", "support-alert", report.support_note ? `طلب دعم · ${report.support_note}` : "طلب دعم"));
+  }
+  return row;
+}
+
+function renderFieldAlerts() {
+  const container = $("#field-alerts");
+  if (!container) return;
+  const reports = state.fieldReports.slice().reverse();
+  const latest = new Map();
+  const support = new Map();
+  for (const report of reports) {
+    const key = `${report.unit_id}/${report.incident_id}`;
+    if (!latest.has(key)) latest.set(key, report);
+    if (report.support_requested && !support.has(key)) support.set(key, report);
+  }
+  const rows = Array.from(latest, ([key, report]) => {
+    const row = fieldReportRow(report, true);
+    const lastSupport = support.get(key);
+    if (lastSupport && lastSupport !== report) {
+      const request = node("div", "support-alert");
+      request.append(node("strong", "", "آخر طلب دعم مسجّل"), reportTime(lastSupport));
+      if (lastSupport.support_note) request.append(node("p", "", lastSupport.support_note));
+      row.classList.add("is-support");
+      row.append(request);
+    }
+    return row;
+  });
+  container.replaceChildren(...(rows.length ? rows : [empty("لسه مفيش تحديثات من الوحدات.")]));
+}
+
+function renderUnitAssignments() {
+  const container = $("#unit-assignments");
+  if (!container) return;
+  const snapshot = state.unitSnapshot;
+  const assignment = currentFieldAssignment();
+  if (!assignment) {
+    container.replaceChildren(empty("الوحدة دي مفيش بلاغ مخصص لها في الخطة الحالية."));
+    return;
+  }
+
+  const incident = assignment.incident;
+  const card = node("article", "field-assignment-card");
+  const top = node("div", "detail-topline");
+  top.append(node("span", "incident-id", incident.id), badge(incident.priority));
+  card.append(top, node("h3", "field-assignment-title", TITLES[incident.type] || "بلاغ"));
+  card.append(node("p", "incident-location", incident.location || "الموقع قيد التحديد"));
+  const latest = (snapshot.field_reports || []).slice().reverse().find((report) => report.incident_id === incident.id);
+  if (latest) {
+    const status = node("div", "field-last-update");
+    status.append(node("strong", "", FIELD_STATUSES[latest.status] || "تحديث ميداني"), reportTime(latest));
+    card.append(status);
+  }
+
+  const metrics = node("div", "detail-metrics");
+  for (const [field, label] of Object.entries({ injured: "مصابون", trapped: "محاصرون", deaths: "وفيات" })) {
+    const metric = node("div", "detail-metric");
+    metric.append(node("strong", "", casualty(incident, field)), node("span", "", label));
+    metrics.append(metric);
+  }
+  card.append(metrics, node("h4", "", "نص البلاغ"), node("p", "report-excerpt", incident.report || "—"));
+  if (incident.risk_reasons?.length) {
+    const details = node("details", "field-risk");
+    details.append(node("summary", "", "سبب الأولوية"), riskReasons(incident));
+    card.append(details);
+  }
+  const actions = node("div", "detail-actions");
+  const hospital = snapshot.unit.kind === "Hospital";
+  const href = hospital && point(incident) ? directions(snapshot.unit, incident) : directions(incident, snapshot.unit);
+  if (href) actions.append(mapLink(href, point(snapshot.unit) && point(incident) ? "اتجاهات القيادة" : "افتح الموقع على Google Maps"));
+  if (Number.isFinite(assignment.distance_km)) {
+    const eta = Number.isFinite(assignment.eta_minutes_estimate) ? ` · ${number(assignment.eta_minutes_estimate)} د تقريبًا` : "";
+    actions.append(node("span", "field-hint", `${number(assignment.distance_km)} كم${eta}`));
+  }
+  if (hospital && Number.isFinite(assignment.beds_reserved)) {
+    actions.append(node("span", "badge muted", `${number(assignment.beds_reserved)} سرير في الخطة`));
+  }
+  card.append(actions);
+  container.replaceChildren(card);
+}
+
+function renderUnitForm() {
+  const form = $("#unit-feedback-form");
+  if (!form) return;
+  const assignment = currentFieldAssignment();
+  const enabled = Boolean(assignment) && assignment.plan_status !== "Rejected" && !state.feedbackPending;
+  form.hidden = !assignment;
+  for (const field of form.querySelectorAll("input, select, textarea, button")) field.disabled = !enabled;
+  // Leave assignment selection usable if it would reveal another current assignment.
+  const selection = form.elements.namedItem("incident_id");
+  if (selection) selection.disabled = !assignment || Boolean(state.feedbackPending);
+  const support = form.elements.namedItem("support_requested");
+  const supportFields = $("#unit-support-fields");
+  if (supportFields) supportFields.hidden = !support?.checked;
+  const note = form.elements.namedItem("support_note");
+  if (note) {
+    note.disabled = !enabled || !support?.checked;
+    note.required = Boolean(support?.checked);
+  }
+  form.setAttribute("aria-busy", String(Boolean(state.feedbackPending)));
+}
+
+function setUnitFormOptions(snapshot) {
+  const form = $("#unit-feedback-form");
+  if (!form) return;
+  const selection = form.elements.namedItem("incident_id");
+  if (selection) {
+    selection.replaceChildren(...snapshot.assignments.map(({ incident }) => new Option(
+      `${incident.id} · ${TITLES[incident.type] || "بلاغ"}`, incident.id,
+    )));
+    selection.value = state.unitIncidentId || "";
+  }
+  const field = form.elements.namedItem("status");
+  if (field) {
+    const previousStatus = field.value;
+    const options = snapshot.unit.kind === "Hospital" ? HOSPITAL_STATUSES : FIELD_UNIT_STATUSES;
+    field.replaceChildren(new Option("اختار الحالة", ""), ...options.map((status) => new Option(FIELD_STATUSES[status], status)));
+    field.value = options.includes(previousStatus) ? previousStatus : "";
+  }
+}
+
+function acceptUnit(snapshot) {
+  state.unitSnapshot = snapshot;
+  if (!currentFieldAssignment()) state.unitIncidentId = snapshot.assignments[0]?.incident.id || null;
+  setText("#unit-heading", snapshot.unit.label || UNIT_TYPES[snapshot.unit.kind] || snapshot.unit.id);
+  setText("#unit-subtitle", snapshot.unit.id);
+  const planStatus = snapshot.assignments.length ? snapshot.decision || "بانتظار المشرف" : "مفيش تكليف حالي";
+  setText("#unit-status", planStatus);
+  setUnitFormOptions(snapshot);
+  renderUnitAssignments();
+  renderUnitForm();
+  const feedbackMessage = $("#unit-feedback-message");
+  const assignment = currentFieldAssignment();
+  if (feedbackMessage && (!assignment || assignment.plan_status === "Rejected")) {
+    feedbackMessage.dataset.assignmentNotice = "true";
+    banner(feedbackMessage, assignment ? "الخطة مرفوضة حاليًا. التحديث متاح لما يتحدد تكليف جديد." : "التحديث الميداني متاح لما الوحدة تتكلف ببلاغ.");
+  } else if (feedbackMessage?.dataset.assignmentNotice) {
+    delete feedbackMessage.dataset.assignmentNotice;
+    banner(feedbackMessage, "");
+  }
+  const timeline = $("#unit-timeline");
+  if (timeline) {
+    const rows = (snapshot.field_reports || []).slice().reverse().map((report) => fieldReportRow(report));
+    timeline.replaceChildren(...(rows.length ? rows : [empty("مفيش تحديثات ميدانية مسجّلة للوحدة.")]));
+  }
+}
+
+async function refreshUnit() {
+  const unitId = state.unitId;
+  if (!unitId) return;
+  const ticket = ++state.unitRequest;
+  try {
+    const snapshot = await request(`/api/units/${encodeURIComponent(unitId)}`);
+    if (state.unitId === unitId && state.unitRequest === ticket) acceptUnit(snapshot);
+  } catch (error) {
+    if (state.unitId !== unitId || state.unitRequest !== ticket) return;
+    if (!state.unitSnapshot) setText("#unit-subtitle", error.message);
+    banner($("#unit-feedback-message"), error.message, true);
+  }
+}
+
+async function submitUnitFeedback(event) {
+  event.preventDefault();
+  const assignment = currentFieldAssignment();
+  if (state.feedbackPending || !state.unitSnapshot || !assignment || assignment.plan_status === "Rejected") return;
+  const form = event.currentTarget;
+  const unitId = state.unitId;
+  const generation = ++state.unitRequest;
+  const support = form.elements.namedItem("support_requested")?.checked || false;
+  const body = {
+    incident_id: state.unitIncidentId,
+    status: form.elements.namedItem("status").value,
+    note: form.elements.namedItem("note")?.value.trim() || "",
+    support_requested: support,
+    support_note: support ? form.elements.namedItem("support_note")?.value.trim() || "" : "",
+    revision: state.unitSnapshot.revision,
+  };
+  const feedback = Symbol();
+  state.feedbackPending = feedback;
+  renderUnitForm();
+  banner($("#unit-feedback-message"), "");
+  try {
+    const snapshot = await request(`/api/units/${encodeURIComponent(unitId)}/feedback`, body);
+    if (state.unitId === unitId && state.unitRequest === generation) {
+      form.reset();
+      acceptUnit(snapshot);
+      banner($("#unit-feedback-message"), "التحديث اتسجّل ووصل للوحة المشرف.");
+    }
+    await refreshOperations().catch(() => {});
+  } catch (error) {
+    if (state.unitId === unitId && state.unitRequest === generation) {
+      if (error.status === 409) await refreshUnit();
+      if (state.unitId === unitId) banner($("#unit-feedback-message"), error.message, true);
+    }
+  } finally {
+    if (state.feedbackPending === feedback) {
+      state.feedbackPending = false;
+      renderUnitForm();
+    }
+  }
+}
+
+function updateFieldInbox(operations) {
+  if (operations.revision <= state.fieldRevision) return;
+  state.fieldRevision = operations.revision;
+  state.fieldReports = operations.field_reports || [];
+  if (!$("#field-alerts")?.contains(document.activeElement)) renderFieldAlerts();
+}
+
+let pollingInbox = false;
+async function pollFieldInbox() {
+  if (document.hidden || state.view !== "resources" || pollingInbox) return;
+  pollingInbox = true;
+  try {
+    updateFieldInbox(await request("/api/operations"));
+  } catch {
+    // Manual refresh remains available and reports connection errors.
+  } finally {
+    pollingInbox = false;
+  }
+}
+
 function renderHistory() {
   const container = $("#history-list");
   if (!container) return;
@@ -727,6 +1043,21 @@ function wireInteractions() {
   $("#incident-search")?.addEventListener("input", renderIncidentList);
   $("#priority-filter")?.addEventListener("change", renderIncidentList);
   $("#history-search")?.addEventListener("input", renderHistory);
+  $("#resource-search")?.addEventListener("input", renderDirectory);
+  $("#resource-kind")?.addEventListener("change", renderDirectory);
+  const unitForm = $("#unit-feedback-form");
+  unitForm?.addEventListener("submit", submitUnitFeedback);
+  unitForm?.elements.namedItem("incident_id")?.addEventListener("change", (event) => {
+    state.unitIncidentId = event.currentTarget.value;
+    banner($("#unit-feedback-message"), "");
+    renderUnitAssignments();
+    renderUnitForm();
+  });
+  unitForm?.elements.namedItem("support_requested")?.addEventListener("change", renderUnitForm);
+  $("#field-alerts")?.addEventListener("focusout", (event) => {
+    if (!event.currentTarget.contains(event.relatedTarget)) queueMicrotask(renderFieldAlerts);
+  });
+  window.setInterval(pollFieldInbox, 15000);
   $("#report-form")?.addEventListener("submit", previewReport);
   $("#report-form")?.addEventListener("input", () => {
     invalidatePreview();
@@ -754,7 +1085,13 @@ function wireInteractions() {
     button.addEventListener("click", () => submitDecision(button.dataset.decision));
   }
   for (const button of $$("[data-refresh]")) {
-    button.addEventListener("click", () => refreshOperations().catch((error) => notify(error.message, true)));
+    button.addEventListener("click", () => {
+      if (state.view === "unit") {
+        if (!state.feedbackPending) refreshUnit();
+      } else {
+        refreshOperations().catch((error) => notify(error.message, true));
+      }
+    });
   }
   setText("#hero-date", new Intl.DateTimeFormat("ar-EG", {
     timeZone: "Africa/Cairo", weekday: "long", day: "numeric", month: "long", year: "numeric",
