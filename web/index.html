@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#142c25">
+  <title>ResQ AI | غرفة عمليات القاهرة</title>
+  <link rel="stylesheet" href="/static/vendor/leaflet.css">
+  <link rel="stylesheet" href="/static/styles.css">
+  <script defer src="/static/vendor/leaflet.js"></script>
+  <script defer src="/static/app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#workspace">انتقل إلى المحتوى</a>
+  <div class="shell">
+    <aside class="rail">
+      <a class="brand" href="#dashboard" data-nav="dashboard" aria-label="ResQ AI، غرفة العمليات">
+        <span class="brand-mark" aria-hidden="true"><i></i></span>
+        <span dir="ltr">ResQ<span class="brand-ai"> AI</span></span>
+      </a>
+      <nav class="navigation" aria-label="أقسام غرفة العمليات">
+        <a class="nav-link active" href="#dashboard" data-nav="dashboard" aria-current="page"><i class="nav-icon icon-grid" aria-hidden="true"></i><span>غرفة العمليات</span></a>
+        <a class="nav-link" href="#report" data-nav="report"><i class="nav-icon icon-plus" aria-hidden="true"></i><span>بلاغ جديد</span></a>
+        <a class="nav-link" href="#resources" data-nav="resources"><i class="nav-icon icon-stack" aria-hidden="true"></i><span>خطة الموارد</span></a>
+        <a class="nav-link" href="#history" data-nav="history"><i class="nav-icon icon-log" aria-hidden="true"></i><span>سجل التشغيل</span></a>
+      </nav>
+      <div class="rail-footer"><span class="rail-dot" aria-hidden="true"></span><span>نسخة محاكاة</span></div>
+    </aside>
+
+    <main id="workspace" class="workspace">
+      <header class="topbar">
+        <div class="topbar-place"><span class="topbar-mark" aria-hidden="true"></span> غرفة عمليات الطوارئ <span class="topbar-slash">/</span> <strong>القاهرة</strong></div>
+        <div class="topbar-actions"><div class="topbar-date" id="hero-date"></div><button type="button" data-refresh>تحديث</button></div>
+      </header>
+
+      <section data-view="dashboard" class="view">
+        <section class="hero" aria-labelledby="hero-title">
+          <div class="hero-contours" aria-hidden="true"></div>
+          <div class="hero-content">
+            <h1 id="hero-title">غرفة عمليات <em>القاهرة</em></h1>
+            <p>تابع البلاغات حسب الأولوية وراجع خطة الاستجابة.</p>
+          </div>
+          <a class="button hero-button" data-nav="report" href="#report"><i class="nav-icon icon-plus" aria-hidden="true"></i> بلاغ جديد</a>
+        </section>
+
+        <section class="metrics" aria-label="ملخص العمليات">
+          <div class="metric"><span>البلاغات النشطة</span><strong id="kpi-total">—</strong><i aria-hidden="true" class="metric-mark"></i></div>
+          <div class="metric metric-critical"><span>حالات حرجة</span><strong id="kpi-critical">—</strong><i aria-hidden="true" class="metric-mark"></i></div>
+          <div class="metric"><span>الوحدات المتاحة</span><strong id="kpi-units">—</strong><i aria-hidden="true" class="metric-mark"></i></div>
+          <div class="metric"><span>بلاغات تحتاج مراجعة</span><strong id="kpi-unresolved">—</strong><i aria-hidden="true" class="metric-mark"></i></div>
+        </section>
+
+        <div class="operations">
+          <section class="panel map-panel">
+            <div class="panel-heading">
+              <div><h2>خريطة الاستجابة</h2><p id="map-selection">اختار علامة علشان تشوف تفاصيل البلاغ.</p></div>
+              <span class="map-place"><i class="location-dot" aria-hidden="true"></i> القاهرة</span>
+            </div>
+            <div class="map-stage"><div class="map" id="dashboard-map" aria-label="خريطة البلاغات والوحدات في القاهرة"></div></div>
+            <div class="map-legend" aria-label="مفتاح الخريطة">
+              <span><i class="dot red"></i>حرجة</span><span><i class="dot orange"></i>عالية</span><span><i class="dot blue"></i>متوسطة</span><span><i class="dot green"></i>منخفضة</span><span><i class="dot unit-dot"></i>وحدة استجابة</span>
+            </div>
+          </section>
+          <section class="panel queue-panel">
+            <div class="panel-heading">
+              <div><h2>قائمة البلاغات</h2><p>مرتّبة حسب الأولوية</p></div><span id="overview-count" class="queue-count"></span>
+            </div>
+            <div class="queue-tools">
+              <label class="search"><span class="search-symbol" aria-hidden="true"></span><input id="incident-search" type="search" aria-label="ابحث في البلاغات" placeholder="رقم البلاغ أو المنطقة"></label>
+              <select id="priority-filter" aria-label="فلترة الأولوية">
+                <option value="all">كل الأولويات</option><option value="Critical">حرجة</option><option value="High">عالية</option><option value="Medium">متوسطة</option><option value="Low">منخفضة</option>
+              </select>
+            </div>
+            <div id="incident-list" class="incident-list" aria-live="polite"><p class="empty-state">جاري تحميل البلاغات…</p></div>
+          </section>
+        </div>
+        <section class="panel details-panel">
+          <div class="panel-heading"><div><h2>تفاصيل البلاغ</h2><p>المعلومات والأولوية وخطة الاستجابة</p></div></div>
+          <div id="incident-detail" class="panel-body"></div>
+        </section>
+      </section>
+
+      <section data-view="report" class="view" hidden>
+        <div class="view-heading"><h1>تسجيل بلاغ</h1><p>اكتب اللي حصل بالمصري وحدد مكان الحادث.</p></div>
+        <div class="report-layout">
+          <form id="report-form" class="panel report-form">
+            <div class="panel-heading"><h2>البلاغ والموقع</h2></div>
+            <div class="panel-body form-stack">
+              <label for="report-text">إيه اللي حصل؟</label>
+              <textarea id="report-text" name="report" rows="5" maxlength="2000" placeholder="مثال: فيه حريقة في مخزن في المعادي، وفيه إصابات كتير." required></textarea>
+              <label for="report-place">قرّب الخريطة على منطقة (اختياري)</label><select id="report-place"><option value="">اختار منطقة في القاهرة</option></select>
+              <div class="map-label"><strong>مكان الحادث</strong><button class="text-button" type="button" id="clear-pin">امسح الدبوس</button></div>
+              <p class="field-hint" id="pin-status" aria-live="polite">اضغط على مكان الحادث في الخريطة علشان تحط الدبوس.</p>
+              <div class="map report-map" id="report-map" aria-label="اختار موقع الحادث على الخريطة"></div>
+              <label for="report-location">وصف الموقع <span class="field-hint">اختياري</span></label>
+              <input id="report-location" name="location" maxlength="120" placeholder="المنطقة أو أقرب علامة مميزة">
+              <button class="button primary" type="submit">حلّل البلاغ <span aria-hidden="true">←</span></button>
+              <p class="field-hint">ده بلاغ داخل المحاكاة. الإرسال ما بيطلبش نجدة فعلية.</p>
+            </div>
+          </form>
+
+          <section class="panel report-review">
+            <div class="panel-heading"><h2>مراجعة قبل التسجيل</h2></div>
+            <div class="panel-body form-stack">
+              <div id="preview-result" aria-live="polite"><p class="empty-state">سبب الأولوية والبيانات المستخرجة هيظهروا هنا بعد التحليل.</p></div>
+              <form id="review-form" class="form-stack" hidden>
+                <label for="review-type">نوع الحادث</label><select id="review-type" name="type"></select>
+                <label for="review-location">الموقع</label><input id="review-location" name="location" maxlength="120">
+                <div class="number-grid">
+                  <label>مصابون<input name="injured" type="number" min="0" max="50" placeholder="قيد التأكيد"></label>
+                  <label>محاصرون<input name="trapped" type="number" min="0" max="50" placeholder="قيد التأكيد"></label>
+                  <label>وفيات<input name="deaths" type="number" min="0" max="50" placeholder="قيد التأكيد"></label>
+                </div>
+                <button class="button primary" type="submit">سجّل البلاغ وحدّث الخطة</button>
+              </form>
+              <div id="report-success" role="status" tabindex="-1"></div>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <section data-view="resources" class="view" hidden>
+        <div class="view-heading"><h1>خطة الموارد</h1><p>راجع التخصيصات وقرار الاعتماد داخل المحاكاة.</p></div>
+        <div class="report-layout">
+          <section class="panel"><div class="panel-heading"><h2>مقترح الاستجابة</h2></div><div id="response-plan" class="panel-body"></div></section>
+          <div class="panel-stack">
+            <section class="panel"><div class="panel-heading"><h2>قرار المشرف</h2></div><div class="panel-body form-stack">
+              <div id="audit-summary"></div>
+              <label for="decision-note">ملاحظات القرار</label><textarea id="decision-note" rows="3" maxlength="1000" placeholder="اكتب سبب القرار أو تعليمات المراجعة"></textarea>
+              <div class="button-row"><button type="button" class="button primary" data-decision="approve">اعتمد الخطة</button><button type="button" class="button secondary" data-decision="reject">ارفض الخطة</button></div>
+              <p id="decision-status" role="status"></p>
+            </div></section>
+            <section class="panel"><div class="panel-heading"><h2>الوحدات والمستشفيات</h2></div><div id="resource-list" class="panel-body"></div></section>
+          </div>
+        </div>
+      </section>
+
+      <section data-view="history" class="view" hidden>
+        <div class="view-heading"><h1>سجل التشغيل</h1><p>تابع تسجيل البلاغات وتغييرات الخطة وقرارات المشرف.</p></div>
+        <section class="panel history-panel">
+          <div class="panel-heading"><h2>تاريخ العمليات</h2><label class="search"><span class="search-symbol" aria-hidden="true"></span><input type="search" id="history-search" aria-label="ابحث في سجل التشغيل" placeholder="ابحث في السجل"></label></div>
+          <div id="history-list" class="panel-body" aria-live="polite"></div>
+        </section>
+      </section>
+
+      <footer class="site-footer"><span dir="ltr">ResQ AI</span><span>منصة محاكاة لإدارة البلاغات</span></footer>
+      <div id="toast" role="status" aria-live="polite" hidden></div>
+    </main>
+  </div>
+</body>
+</html>

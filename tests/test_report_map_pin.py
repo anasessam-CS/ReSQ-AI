@@ -18,6 +18,7 @@ class ReportMapPinTests(unittest.TestCase):
             "GOOGLE_API_KEY": "",
             "GOOGLE_MAPS_EMBED_KEY": "",
             "RESQ_ALLOW_KEY_SAVE": "0",
+            "RESQ_PERSIST_STATE": "0",
         }))
         self.pending_pin = None
         self.enterContext(patch("streamlit_folium.st_folium", side_effect=self.emit_map_click))

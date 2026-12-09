@@ -20,6 +20,7 @@ class GoogleMapsTests(unittest.TestCase):
             "GOOGLE_API_KEY": "",
             "GOOGLE_MAPS_EMBED_KEY": "",
             "RESQ_ALLOW_KEY_SAVE": "0",
+            "RESQ_PERSIST_STATE": "0",
         }))
 
     def test_location_and_directions_use_coordinates_without_api_key(self):

@@ -2,6 +2,8 @@
 
 Citizen report (Egyptian Arabic) → Draft extraction → Operator review → Intake Agent → Risk Assessment Agent → Resource Agent → Planning Agent → Supervisor Agent → Human approval/edit/reject.
 
+The standalone web client uses HTML, CSS, JavaScript, and Leaflet. FastAPI serves the client and validates report drafts, persistence, resource changes, and supervisor decisions on the same origin. The web client and the existing Streamlit adapter share the engine and revision-checked SQLite operation store.
+
 The five specialist nodes share one workflow state through LangGraph when installed. A sequential fallback runs the same nodes for local testing when LangGraph is not installed.
 
 - Intake: Egyptian Arabic rules with optional Gemini extraction. Exact counts and explicit negation from the text take precedence over model estimates. The intake node preserves operator-reviewed fields during replanning.
